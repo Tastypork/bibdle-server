@@ -1,0 +1,233 @@
+# Bibdle API contract v0.2
+
+The Activity and the web practice app call this API on the same origin. bibdle-web proxies `/api/*` to bibdle-server. Responses are JSON unless a route says otherwise.
+
+Points are never returned. Answers, references, and the first-letter hint are returned only when the rules allow: the hint after the fourth wrong Classic guess, and `reveal` only once that game is finished. `portrait_url` is not part of this version.
+
+## Errors
+
+`{ "error": { "code", "message" } }` with an HTTP status.
+
+| Code | When |
+| --- | --- |
+| `unauthorized` | Missing or bad session, or the Discord code exchange failed. |
+| `not_member` | `guild_id` is not a server this session belongs to. |
+| `no_guild` | A server-only action was called without `guild_id`. Share does this. Scoreboard and leaderboard do too. |
+| `game_finished` | The game is already over. |
+| `bad_index` | The guess index is not the next free slot, or it repeats a slot with a different guess. |
+| `invalid_guess` | The guess is not a guess-list id, was already used, or the body is malformed. |
+| `not_found` | Unknown game, missing puzzle, or unknown guess-list hash. |
+| `rate_limited` | Too many guesses in a short window. |
+
+Times are ISO 8601 UTC. `date_pt` is the America/Los_Angeles date, `YYYY-MM-DD`.
+
+## Game slugs
+
+`classic`, `quote`, `emoji`, `verse`, `scripture-or-shakespeare`.
+
+That last slug is the only name for Scripture or Shakespeare. Path parameters, the `game` field, and the keys of `day.games` all use it.
+
+## Auth
+
+`POST /api/auth/discord` with `{ "code" }`.
+
+```json
+{
+  "access_token": "discord-access-token",
+  "session_token": "signed-session",
+  "expires_at": "2026-12-08T00:00:00.000Z",
+  "user": { "id": "discord-user-id", "global_name": "Ada", "avatar_url": null }
+}
+```
+
+The client runs the Embedded App SDK `authorize` with scopes `identify` and `guilds.members.read`, then sends `Authorization: Bearer <session_token>` on later calls. `guild_id` and `channel_id` are optional query or body fields.
+
+With no `guild_id` (a DM launch), the game is stored for the player and counts toward that player's streaks. It does not create a server scoreboard row, a leaderboard row, or a channel post. `POST /api/share` without `guild_id` returns `no_guild`.
+
+## Day
+
+`GET /api/day?guild_id&channel_id`
+
+```json
+{
+  "puzzle_number": 12,
+  "date_pt": "2026-12-01",
+  "next_reset_at": "2026-12-02T08:00:00.000Z",
+  "help_seen_at": null,
+  "games": {
+    "classic": { "status": "finished", "guesses_used": 3, "box": "yellow", "available": true },
+    "quote": { "status": "not_started", "available": true },
+    "emoji": { "status": "in_progress", "guesses_used": 1, "available": true },
+    "verse": { "status": "not_started", "available": true },
+    "scripture-or-shakespeare": { "status": "not_started", "available": false }
+  }
+}
+```
+
+`status` is `not_started`, `in_progress`, or `finished`. `box` is present only when finished: `green`, `yellow`, `orange`, `red`. Scripture or Shakespeare never uses orange. `available` is false when that mode has no puzzle today.
+
+`POST /api/help-seen` returns `{ "help_seen_at" }`. The first call sets it. Later calls return the same timestamp.
+
+## Prompt
+
+`prompt` is one of:
+
+| type | Used by | Fields |
+| --- | --- | --- |
+| `none` | Classic | none |
+| `text` | Quote, Verse | `text` |
+| `emoji` | Emoji | `emoji`: the strings revealed so far |
+| `passage` | Scripture or Shakespeare | `text`, `round` (1-based), `total` (3) |
+
+Practice guess responses include the updated `prompt` and `box` (`null` until the practice game ends).
+
+## Feedback
+
+Each entry is `{ "index", "guess", "feedback" }`. `guess` is the guess-list id, or `scripture` / `shakespeare` for a round. Indexes start at 0. Resending the same index and the same guess returns the current game. A different guess at a used index is `bad_index`.
+
+Classic:
+
+```json
+{
+  "type": "classic",
+  "traits": {
+    "testament": { "value": "Old", "color": "green" },
+    "book": { "value": "Exodus", "color": "yellow" },
+    "role": { "value": "Prophet", "color": "gray" },
+    "people": { "value": "Not stated", "color": "gray", "not_stated": true },
+    "era": { "value": "Exodus and wilderness", "color": "yellow", "arrow": "up" },
+    "gender": { "value": "Male", "color": "green" }
+  }
+}
+```
+
+Trait order is testament, book, role, people, era, gender. `color` is `green`, `yellow`, or `gray`. Era is yellow when the guess is one step away in the nine-era order. `arrow` is `up` when the answer is earlier and `down` when it is later, on every wrong era. A trait the text does not settle is gray with `not_stated: true` and value `Not stated`.
+
+Verse. White means the same Testament and a different section. Yellow means the same section and a different book. Gray means a different Testament. Green means the right book. The arrow is on every wrong book.
+
+```json
+{ "type": "verse", "book": "Exodus", "color": "yellow", "arrow": "up" }
+```
+
+Quote and emoji: `{ "type": "quote", "correct": false }` or `{ "type": "emoji", "correct": true }`.
+
+Scripture or Shakespeare: `{ "type": "scripture-or-shakespeare", "correct": true, "source": "scripture" }`. `source` is `scripture` or `shakespeare`.
+
+## Reveal
+
+`reveal` is present only when the game is finished. It never includes `portrait_url`.
+
+```json
+{
+  "answer": "Zedek Fixture",
+  "reference": "Genesis 1:1",
+  "description": "A one-line description.",
+  "character_id": "zedek-1",
+  "emoji": [{ "emoji": "🌲", "meaning": "a tree" }],
+  "rounds": [{ "text": "...", "source": "scripture", "attribution": "Genesis 1:1", "correct": true }]
+}
+```
+
+`answer` is the character, the book, or the round sources. `reference` is the KJV reference, the event reference, or the round attributions. `description` and `character_id` are set for character reveals. `emoji` is set for Emoji. `rounds` is set for Scripture or Shakespeare. Omitted fields are left out.
+
+## Streak
+
+On a finished game:
+
+```json
+{
+  "streak": {
+    "game": { "current": 3, "best": 5 },
+    "solve": { "current": 1, "best": 4 },
+    "perfect": { "current": 0, "best": 2 },
+    "daily": { "current": 3, "best": 6 }
+  }
+}
+```
+
+`game` is consecutive days that mode was finished. `solve` is consecutive days it was solved (for Scripture or Shakespeare, all three rounds answered). `perfect` is consecutive days with a green box. `daily` is consecutive days with any finished game. Today does not break a streak that is still open.
+
+## Daily game
+
+`GET /api/game/:game?guild_id&channel_id`
+
+`POST /api/game/:game/guess` with `{ "index", "guess_id" | "answer", "guild_id"?, "channel_id"? }`. Scripture or Shakespeare sends `answer`.
+
+Both return:
+
+```json
+{
+  "game": "classic",
+  "puzzle_number": 12,
+  "status": "in_progress",
+  "prompt": { "type": "none" },
+  "hints_unlocked": [],
+  "entries": [],
+  "max_guesses": 6,
+  "guesses_used": 1
+}
+```
+
+Finished games add `outcome` (`solved` or `missed`), `result` (`3/6`, `X/6`, or `2/3`), `box`, `reveal`, and `streak`. `closed_by_reset` is true when midnight closed the game.
+
+Guess caps are 6, except Scripture or Shakespeare which has 3 rounds. Guesses are guess-list ids, never free text.
+
+## Guess lists
+
+`GET /api/guess-list` returns `{ "characters": { "hash", "url" }, "books": { "hash", "url" } }` with `Cache-Control: public, max-age=60`.
+
+`GET /api/guess-list/:hash` returns the list with `Cache-Control: public, max-age=31536000, immutable`.
+
+Character entries: `{ "id", "name", "same_name_label"?, "aliases", "testament" }`. Book entries: `{ "id", "name", "aliases", "testament", "section", "chapters", "order" }`.
+
+## Practice
+
+No auth and nothing is stored.
+
+`POST /api/practice/:game/next` with `{ "seen_ids": [] }` (max 500) returns `{ "practice_id", "prompt", "max_guesses" }`.
+
+The puzzle's daily date is strictly before today's Los Angeles date, or the puzzle is a `practice_seed`. Today's, future, and unscheduled puzzles are never served.
+
+`POST /api/practice/:game/guess` with `{ "practice_id", "entries", "guess" }` replays every entry, then applies `guess`. The response includes `entries`, `hints_unlocked`, `status`, `prompt`, `box` (`null` until the end), `max_guesses`, and `reveal` only when the practice game has ended.
+
+## Share
+
+`POST /api/share` is multipart. Fields: `guild_id`, `channel_id`, `game` (`classic` or the other slugs, or `day`), and `image` (PNG, max 4 MB).
+
+Without `guild_id` the status is 400 and the code is `no_guild`. With a guild, the bot posts the card and spoiler-free share text. The response is `{ "message_id" }`.
+
+## Boards
+
+`GET /api/scoreboard?guild_id&day=today|yesterday`
+
+`GET /api/leaderboard?guild_id&period=today|week|month|all`
+
+Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display_name`, `avatar`), `boxes` (five slugs, gray when unfinished), `in_progress`, and `streak`. Week rows also have `days_played` and `days_in_period`. Points are not included. Order is the hidden point total, then green boxes, then games played, then the daily streak. Tied rows share a rank.
+
+## Health
+
+`GET /api/health`
+
+```json
+{
+  "env": {
+    "DISCORD_BOT_TOKEN": true,
+    "DISCORD_PUBLIC_KEY": true,
+    "DISCORD_CLIENT_SECRET": false,
+    "BIBDLE_PUZZLE_KEY": false,
+    "BIBDLE_SESSION_SECRET": true,
+    "DISCORD_TEST_GUILD_ID": false,
+    "NETLIFY_DB_URL": true
+  },
+  "db_ok": true,
+  "content_imported": 210
+}
+```
+
+Each env entry is only a boolean: whether that variable is set. Values, lengths, and prefixes are not returned. `db_ok` is true when `SELECT 1` succeeds. `content_imported` is the number of puzzle rows, or `null` when that count cannot be read. A number above zero means an import has landed.
+
+The route reads the database. Do not poll it on a timer. On the free plan the database should wake only for real requests and the midnight close-out.
+
+## Discord
+
+`POST /api/interactions` verifies the request signature, answers a ping, and defers slash commands before a webhook follow-up. Commands are `/start`, `/scoreboard`, and `/leaderboard`.

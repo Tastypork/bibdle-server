@@ -1,0 +1,38 @@
+{
+  "name": "bibdle-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bibdle daily Bible guessing game API and Discord interactions.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && tsx scripts/import.ts --build",
+    "typecheck": "tsc --noEmit",
+    "test": "TZ=UTC node --import tsx --test --test-concurrency=1 test/*.test.ts",
+    "e2e": "TZ=UTC node --import tsx --test --test-concurrency=1 test/e2e.test.ts",
+    "encrypt": "tsx scripts/encrypt.ts",
+    "import": "tsx scripts/import.ts",
+    "migrate": "tsx scripts/migrate.ts",
+    "register-commands": "tsx scripts/register-commands.ts",
+    "dev": "tsx scripts/dev-server.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tastypork/bibdle-server.git"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@netlify/database": "^2.0.4",
+    "@netlify/functions": "^6.1.2",
+    "age-encryption": "^0.3.1",
+    "tweetnacl": "^1.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
