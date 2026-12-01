@@ -1,0 +1,117 @@
+import { ensureMembership, noteLaunch, upsertPlayer } from "../auth/players.ts";
+import { ensureImported } from "../content/import.ts";
+import { sql } from "../db.ts";
+import { json, text } from "../http.ts";
+import { env } from "../env.ts";
+import { formatRows, leaderboard, scoreboard } from "../game/boards.ts";
+import { boxEmoji, MODE_LABEL, MODE_ORDER, parseMode } from "../modes.ts";
+import { addDays, laDateString } from "../time.ts";
+import { DiscordApi, type DiscordUser } from "./api.ts";
+import { optionValue, type CommandOption } from "./commands.ts";
+import { refreshLiveEmbed } from "./live.ts";
+import { verifyDiscordRequest } from "./verify.ts";
+
+type Interaction = {
+  type: number;
+  token?: string;
+  guild_id?: string;
+  channel_id?: string;
+  member?: { nick?: string | null; user?: DiscordUser };
+  user?: DiscordUser;
+  data?: { name?: string; options?: CommandOption[] };
+};
+
+export async function handleInteraction(request: Request, waitUntil?: (promise: Promise<unknown>) => void): Promise<Response> {
+  const raw = await request.text();
+  const signature = request.headers.get("x-signature-ed25519");
+  const timestamp = request.headers.get("x-signature-timestamp");
+  if (!verifyDiscordRequest(raw, signature, timestamp)) return text("invalid request signature", 401);
+  let interaction: Interaction;
+  try {
+    interaction = JSON.parse(raw) as Interaction;
+  } catch {
+    return text("invalid request signature", 401);
+  }
+  if (interaction.type === 1) return json({ type: 1 });
+  if (interaction.type !== 2 || !interaction.token) {
+    return json({ type: 4, data: { content: "Bibdle doesn't use that interaction." } });
+  }
+  const token = interaction.token;
+  const task = commandBody(interaction)
+    .then((body) => new DiscordApi().followUp(token, body))
+    .catch((error) => {
+      console.error(error instanceof Error ? error.name : "interaction");
+      return new DiscordApi().followUp(token, { content: "Bibdle couldn't finish that command." });
+    });
+  waitUntil?.(task);
+  return json({ type: 5 });
+}
+
+async function commandBody(interaction: Interaction): Promise<unknown> {
+  await ensureImported();
+  const user = interaction.member?.user ?? interaction.user;
+  if (!user) return { content: "Bibdle couldn't tell who sent that." };
+  const display = interaction.member?.nick || user.global_name || user.username;
+  const avatar = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : null;
+  const player = await upsertPlayer(user.id, display, avatar);
+  const guildId = interaction.guild_id;
+  const channelId = interaction.channel_id;
+  if (guildId) {
+    await noteLaunch(guildId, channelId);
+    await ensureMembership(guildId, player.id);
+  }
+  const name = interaction.data?.name;
+
+  if (name === "start") {
+    if (guildId && channelId && env("DISCORD_BOT_TOKEN")) {
+      await refreshLiveEmbed(guildId, channelId).catch((error) => {
+        console.error(error instanceof Error ? error.name : "embed");
+      });
+    }
+    const game = parseMode(optionValue(interaction.data?.options, "game"));
+    const which = game ? ` on ${MODE_LABEL[game]}` : "";
+    return {
+      content: `Bibdle is open in this channel.\nOpen it from the Apps menu${which}.\nFive daily Bible puzzles, straight from the KJV.`,
+      components: [
+        {
+          type: 1,
+          components: [{ type: 2, style: 5, label: "Practice on the web", url: "https://bibdle.jdoc.cc" }],
+        },
+      ],
+    };
+  }
+
+  if (name === "leaderboard") {
+    if (!guildId) return { content: "Leaderboards exist only in servers." };
+    const requested = optionValue(interaction.data?.options, "period") ?? "week";
+    const period = requested === "today" || requested === "month" || requested === "all" ? requested : "week";
+    const board = await leaderboard(guildId, period);
+    const title = { today: "Today", week: "This week", month: "This month", all: "All time" }[period];
+    return { content: clip(`**${title}** · ${board.date_pt}\n${formatRows(board.rows, { showDays: period === "week" })}`) };
+  }
+
+  if (name === "scoreboard") {
+    const which = optionValue(interaction.data?.options, "day") === "yesterday" ? "yesterday" : "today";
+    if (!guildId) return { content: await ownScoreboard(player.id, which) };
+    const board = await scoreboard(guildId, which);
+    return { content: clip(`**Scoreboard** · ${board.date_pt}\n${formatRows(board.rows)}`) };
+  }
+
+  return { content: "Unknown command." };
+}
+
+async function ownScoreboard(playerId: string, which: "today" | "yesterday"): Promise<string> {
+  const today = laDateString(new Date());
+  const day = which === "today" ? today : addDays(today, -1);
+  const games = await sql().all<{ mode: string; box: string }>(
+    `SELECT mode, box FROM games WHERE player_id = $1 AND day = $2 AND status IN ('solved', 'missed')`,
+    [playerId, day],
+  );
+  if (games.length === 0) return "You haven't finished a game that day.";
+  const boxes = MODE_ORDER.map((mode) => boxEmoji(games.find((game) => game.mode === mode)?.box ?? "gray")).join("");
+  return `Your row · ${day}\n${boxes}`;
+}
+
+function clip(content: string): string {
+  return content.length <= 1900 ? content : `${content.slice(0, 1850)}\n…`;
+}
