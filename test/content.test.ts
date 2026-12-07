@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { generateAgeIdentity } from "../src/content/age.ts";
+import { generateAgeIdentity, recipientStanzaTypes } from "../src/content/age.ts";
 import { extractRecipient } from "../src/content/age.ts";
+import { decryptGzipped } from "../src/content/layout.ts";
 import { importDirectory, scheduleMinDays } from "../src/content/import.ts";
 import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, encryptParts, mergeContentParts, modeFilesFromParts, partsFromModeFiles } from "../src/content/layout.ts";
 import { validateContent, type ModeFile } from "../src/content/validate.ts";
 import { ContentError } from "../src/errors.ts";
 import { sql } from "../src/db.ts";
-import { buildCorpus } from "./corpus.ts";
+import { buildCorpus, VERSE, VERSE_TWO } from "./corpus.ts";
 import { useDatabase } from "./harness.ts";
 
 useDatabase();
@@ -48,6 +50,46 @@ describe("content validation", () => {
     expectFail({ disputedClassic: true }, /not classic-supportable/);
     expectFail({ unlabeledTwins: true }, /same-name label/);
   });
+
+  it("accepts a scripture-or-shakespeare display split and a line count", () => {
+    const { today, files } = buildCorpus();
+    const shakespeare = files.find((file) => file.mode === "shakespeare");
+    const puzzle = (shakespeare?.puzzles as Array<Record<string, unknown>>).find((item) => item.practice_seed !== true);
+    if (!puzzle) throw new Error("fixture is missing a scripture-or-shakespeare puzzle");
+    puzzle.split = "2 Scripture, 1 Shakespeare";
+    const result = validateContent(files, { today, minDays: 30 });
+    assert.equal(result.puzzles.some((item) => item.id === puzzle.id), true);
+    puzzle.split = "1 Scripture, 2 Shakespeare";
+    assert.throws(
+      () => validateContent(files, { today, minDays: 30 }),
+      (error) => error instanceof ContentError && /split does not match the rounds/.test(error.message),
+    );
+  });
+
+  it("checks quote and verse text against the referenced verse range", () => {
+    const { today, files } = buildCorpus();
+    const quote = files.find((file) => file.mode === "quote");
+    const quotePuzzle = (quote?.puzzles as Array<Record<string, unknown>>)[0];
+    quotePuzzle.ref = "Exodus 1:1";
+    assert.throws(
+      () => validateContent(files, { today, minDays: 0 }),
+      (error) => error instanceof ContentError && /not an exact substring of the canonical KJV/.test(error.message),
+    );
+    const again = buildCorpus();
+    const verse = again.files.find((file) => file.mode === "verse");
+    const versePuzzle = (verse?.puzzles as Array<Record<string, unknown>>)[0];
+    versePuzzle.ref = "Genesis 1:1-2";
+    versePuzzle.text = `${VERSE} ${VERSE_TWO}`;
+    versePuzzle.word_count = `${VERSE} ${VERSE_TWO}`.trim().split(/\s+/).filter(Boolean).length;
+    const joined = validateContent(again.files, { today: again.today, minDays: 0 });
+    assert.equal(joined.puzzles.some((item) => item.id === versePuzzle.id), true);
+    versePuzzle.text = `${VERSE}\n${VERSE_TWO}`;
+    versePuzzle.word_count = `${VERSE}\n${VERSE_TWO}`.trim().split(/\s+/).filter(Boolean).length;
+    assert.throws(
+      () => validateContent(again.files, { today: again.today, minDays: 0 }),
+      (error) => error instanceof ContentError && /does not equal the referenced verses/.test(error.message),
+    );
+  });
 });
 
 describe("age round trip", () => {
@@ -77,7 +119,7 @@ describe("age round trip", () => {
 
   it("commits the public recipient and skips import when the private key is unset", async () => {
     const text = await readFile("content/recipient.txt", "utf8");
-    assert.equal(text.trim(), "age1d4l9gajsu4krs85w0ygzth8pw5zs6zf78dqy74qz9v6s7s55wqjscvyv6u");
+    assert.equal(text.trim(), "age1tqh7a0xzumxecffu03xd0qfpjn8a3y83mdl25c6sa4acqnyvsgls7utayg");
     assert.equal(text.split(/\n/).some((line) => line.trim().startsWith("AGE-SECRET-KEY")), false);
     assert.equal(extractRecipient(text), text.trim());
     delete process.env.BIBDLE_SCHEDULE_MIN_DAYS;
@@ -86,7 +128,105 @@ describe("age round trip", () => {
     const relaxed = validateContent(files, { today, minDays: scheduleMinDays() });
     assert.ok(relaxed.warnings.some((warning) => warning.includes("under 120")));
   });
+
+  it("commits every age file to exactly one X25519 recipient", async () => {
+    const files = await agePaths("content");
+    assert.ok(files.length > 0);
+    for (const file of files) {
+      const types = recipientStanzaTypes(await readFile(file));
+      assert.deepEqual(types, ["X25519"], file);
+    }
+  });
+
+  it("encrypts with only the configured throwaway recipient and decrypts with that identity", async () => {
+    const { identity, recipient } = await generateAgeIdentity();
+    const root = await mkdtemp(path.join(tmpdir(), "bibdle-encrypt-"));
+    const input = path.join(root, "plain");
+    const out = path.join(root, "cipher");
+    const pubkey = path.join(root, "recipient.txt");
+    await mkdir(input);
+    const marker = { marker: "throwaway-fixture" };
+    const encoded = JSON.stringify(marker);
+    for (const name of [
+      "classic.json",
+      "quote.json",
+      "emoji.json",
+      "verse.json",
+      "scripture-or-shakespeare.json",
+      "schedule.json",
+      "census.json",
+      "kjv.json",
+    ]) {
+      await writeFile(path.join(input, name), encoded);
+    }
+    await writeFile(path.join(input, "pg100.txt"), "throwaway-bard");
+    await writeFile(pubkey, `${recipient}\n`);
+    const result = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "scripts/encrypt.ts", "--input", input, "--out", out, "--pubkey", pubkey],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.includes("AGE-SECRET-KEY"), false);
+    assert.equal(result.stderr.includes("AGE-SECRET-KEY"), false);
+    assert.equal(result.stdout.includes(recipient), false);
+    const written = (await readdir(out)).filter((name) => name.endsWith(".age")).sort();
+    assert.ok(written.length > 0);
+    for (const name of written) {
+      const bytes = await readFile(path.join(out, name));
+      assert.deepEqual(recipientStanzaTypes(bytes), ["X25519"], name);
+      assert.equal(Buffer.from(bytes).includes(identity), false);
+      assert.equal(Buffer.from(bytes).includes(recipient), false);
+      const plain = Buffer.from(await decryptGzipped(bytes, identity)).toString("utf8");
+      const expected = name === "pg100.txt.gz.age" ? "throwaway-bard" : encoded;
+      assert.equal(plain, expected);
+    }
+  });
 });
+
+it("prints validate:plain codes without passage text", async () => {
+  const valid = await mkdtemp(path.join(tmpdir(), "bibdle-plain-"));
+  await writePlainTree(valid, buildCorpus().files);
+  const ok = spawnSync(process.execPath, ["--import", "tsx", "scripts/validate-plain.ts", valid], { encoding: "utf8" });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout.includes(VERSE), false);
+
+  const broken = buildCorpus({ unlabeledTwins: true, ahead: 40 });
+  const badDir = await mkdtemp(path.join(tmpdir(), "bibdle-plain-bad-"));
+  await writePlainTree(badDir, broken.files);
+  const failed = spawnSync(process.execPath, ["--import", "tsx", "scripts/validate-plain.ts", badDir], { encoding: "utf8" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /shared_label \d+ ada-elder ada-younger/);
+  assert.equal(failed.stdout.includes("Ada"), false);
+  assert.equal(failed.stdout.includes(VERSE), false);
+});
+
+async function writePlainTree(dir: string, files: ModeFile[]): Promise<void> {
+  const parts = partsFromModeFiles(files);
+  await mkdir(path.join(dir, "puzzles", "m1"), { recursive: true });
+  await writeFile(path.join(dir, "census.json"), JSON.stringify(parts.census));
+  await writeFile(path.join(dir, "kjv.json"), JSON.stringify(parts.kjv));
+  await writeFile(path.join(dir, "pg100.txt"), parts.shakespeare);
+  const named: Array<[string, unknown]> = [
+    ["classic.json", parts.classic],
+    ["quote.json", parts.quote],
+    ["emoji.json", parts.emoji],
+    ["verse.json", parts.verse],
+    ["sss.json", parts.scriptureOrShakespeare],
+    ["schedule.json", parts.schedule],
+  ];
+  for (const [name, value] of named) await writeFile(path.join(dir, "puzzles", "m1", name), JSON.stringify(value));
+}
+
+async function agePaths(dir: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...(await agePaths(full)));
+    else if (entry.name.endsWith(".age")) found.push(full);
+  }
+  return found.sort();
+}
 
 function puzzleCount(files: ModeFile[]): number {
   return files.reduce((sum, file) => sum + (Array.isArray(file.puzzles) ? file.puzzles.length : 0), 0);

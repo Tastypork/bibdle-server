@@ -215,6 +215,25 @@ describe("guess list", () => {
     );
   });
 
+  it("treats punctuation as the same name and rejects a repeated label", () => {
+    assert.throws(
+      () =>
+        buildCharacterGuessList([
+          { id: "mary-a", name: "Mary.", aliases: [], sameNameLabel: "Mary, Genesis 1:1", testament: "Old" },
+          { id: "mary-b", name: "Mary", aliases: [], sameNameLabel: null, testament: "New" },
+        ]),
+      (error) => error instanceof ContentError && /same-name label on mary-b/.test(error.message) && !error.message.includes("Mary"),
+    );
+    assert.throws(
+      () =>
+        buildCharacterGuessList([
+          { id: "mary-a", name: "Mary", aliases: [], sameNameLabel: "Mary, Genesis 1:1", testament: "Old" },
+          { id: "mary-b", name: "Mary", aliases: [], sameNameLabel: "Mary, Genesis 1:1", testament: "New" },
+        ]),
+      (error) => error instanceof ContentError && /not unique on mary-a, mary-b/.test(error.message),
+    );
+  });
+
   it("keeps only public fields", () => {
     const list = buildCharacterGuessList([
       { id: "a", name: "Ada", aliases: ["Adah"], sameNameLabel: "Ada, the elder", testament: "Old" },
@@ -222,7 +241,7 @@ describe("guess list", () => {
     ]);
     assert.equal(list.some((entry) => entry.id === "god"), true);
     for (const entry of list) {
-      assert.deepEqual(Object.keys(entry).filter((key) => !["id", "name", "same_name_label", "aliases", "testament"].includes(key)), []);
+      assert.deepEqual(Object.keys(entry).filter((key) => !["id", "name", "label", "aliases", "testament"].includes(key)), []);
     }
   });
 });

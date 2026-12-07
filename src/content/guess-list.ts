@@ -5,15 +5,20 @@ import { createHash } from "node:crypto";
 export type GuessCharacter = {
   id: string;
   name: string;
-  same_name_label?: string;
+  label?: string;
   aliases: string[];
   testament: string;
 };
 
-const ALLOWED = new Set(["id", "name", "same_name_label", "aliases", "testament"]);
+const ALLOWED = new Set(["id", "name", "label", "aliases", "testament"]);
 
 export function normalizeAlias(value: string): string {
   return value.toLowerCase().replace(/\./g, "").replace(/\s+/g, " ").trim();
+}
+
+/** Shared-name groups: lowercase letters and digits only. */
+export function normalizeSharedKey(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
 export type GuessSource = {
@@ -46,7 +51,7 @@ function withDivine(entries: GuessSource[]): GuessSource[] {
 export function sharedAliasProblems(entries: GuessCharacter[]): string[] {
   const owners = new Map<string, Set<string>>();
   const claim = (key: string, id: string) => {
-    const normalized = normalizeAlias(key);
+    const normalized = normalizeSharedKey(key);
     if (!normalized) return;
     const set = owners.get(normalized) ?? new Set<string>();
     set.add(id);
@@ -56,17 +61,27 @@ export function sharedAliasProblems(entries: GuessCharacter[]): string[] {
     claim(entry.name, entry.id);
     for (const alias of entry.aliases) claim(alias, entry.id);
   }
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const problems: string[] = [];
-  for (const [key, ids] of owners) {
+  for (const ids of owners.values()) {
     if (ids.size < 2) continue;
-    const missing = entries.filter((entry) => ids.has(entry.id) && !entry.same_name_label);
+    const members = [...ids].map((id) => byId.get(id)).filter((entry): entry is GuessCharacter => Boolean(entry));
+    const missing = members.filter((entry) => !entry.label);
     if (missing.length > 0) {
-      problems.push(
-        `Shared name "${key}" needs a same-name label on ${missing.map((entry) => entry.id).join(", ")}`,
-      );
+      problems.push(`Shared name needs a same-name label on ${missing.map((entry) => entry.id).join(", ")}`);
+    }
+    const byLabel = new Map<string, string[]>();
+    for (const entry of members) {
+      if (!entry.label) continue;
+      const group = byLabel.get(entry.label) ?? [];
+      group.push(entry.id);
+      byLabel.set(entry.label, group);
+    }
+    for (const group of byLabel.values()) {
+      if (group.length > 1) problems.push(`Shared label is not unique on ${group.join(", ")}`);
     }
   }
-  return problems;
+  return [...new Set(problems)];
 }
 
 export function buildCharacterGuessList(sources: GuessSource[]): GuessCharacter[] {
@@ -81,7 +96,7 @@ export function buildCharacterGuessList(sources: GuessSource[]): GuessCharacter[
       aliases: source.aliases,
       testament: source.testament,
     };
-    if (source.sameNameLabel) entry.same_name_label = source.sameNameLabel;
+    if (source.sameNameLabel) entry.label = source.sameNameLabel;
     for (const key of Object.keys(entry)) {
       if (!ALLOWED.has(key)) {
         throw new ContentError([`Guess list field is not allowed: ${key}`]);
