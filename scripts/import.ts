@@ -1,4 +1,5 @@
 import { contentDirectory, importDirectory, listCiphertext, missingRelation } from "../src/content/import.ts";
+import { stagePortraitBlobs } from "../src/portraits.ts";
 import { formatContentReport } from "../src/content/report.ts";
 import { closePool, redactSecrets } from "../src/db.ts";
 import { env } from "../src/env.ts";
@@ -27,6 +28,7 @@ try {
       console.log("Imported puzzle content.");
     }
   }
+  if (code === 0) await stagePortraitBlobs(dir);
 } catch (error) {
   if (error instanceof DbTlsRequiredError) {
     console.log(redactSecrets("DATABASE_URL requires TLS; skipping puzzle import."));

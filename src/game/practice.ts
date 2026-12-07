@@ -4,6 +4,7 @@ import { practiceToken, readToken } from "../auth/tokens.ts";
 import { maxGuesses, type Mode } from "../modes.ts";
 import { laDateString } from "../time.ts";
 import { applyGuess, presentGame } from "./engine.ts";
+import { withPortrait } from "../portraits.ts";
 import { asPayload } from "./service.ts";
 import type { Entry, PuzzlePayload } from "./types.ts";
 
@@ -128,7 +129,11 @@ export async function practiceGuess(mode: Mode, practiceId: string, prior: unkno
   const applied = applyGuess(payload, entries, next, characters);
   if (!applied.ok) throw new ApiError(applied.code === "game_finished" ? 409 : 400, applied.code, applied.message);
   entries.push(applied.entry);
-  const view = presentGame({ mode, payload, entries, puzzleNumber: null });
+  const view = await withPortrait(presentGame({ mode, payload, entries, puzzleNumber: null }), {
+    mode,
+    payload,
+    practicePuzzleId: row.id,
+  });
   return {
     entries: view.entries,
     hints_unlocked: view.hints_unlocked,

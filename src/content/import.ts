@@ -6,6 +6,7 @@ import { env } from "../env.ts";
 import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, decryptGameParts, decryptParts, mergeContentParts, modeFilesFromParts, type ContentParts } from "./layout.ts";
 import type { ImportedCharacter, ImportedPuzzle, ModeFile, ValidatedContent } from "./validate.ts";
 import { validateContent } from "./validate.ts";
+import { ensurePortraitBlobs } from "../portraits.ts";
 import { laDateString } from "../time.ts";
 
 export function contentDirectory(): string {
@@ -204,6 +205,7 @@ export async function importDirectory(dir: string, options?: { hash?: string }):
 
 let memoryHash: string | undefined;
 let missingKeyLogged = false;
+let portraitErrorLogged = false;
 
 /** Decrypt and upsert when this deploy's ciphertext is not in the database yet. */
 export async function ensureImported(): Promise<void> {
@@ -217,15 +219,25 @@ export async function ensureImported(): Promise<void> {
     }
     return;
   }
-  if (files.length === 0) return;
-  const hash = await contentTreeHash(dir);
-  if (memoryHash === hash) return;
-  await withImportLock(async () => {
-    if (memoryHash === hash) return;
-    const existing = await sql().one(`SELECT 1 AS ok FROM content_imports WHERE content_hash = $1`, [hash]);
-    if (!existing) await importDirectory(dir, { hash });
-    memoryHash = hash;
-  });
+  if (files.length > 0) {
+    const hash = await contentTreeHash(dir);
+    if (memoryHash !== hash) {
+      await withImportLock(async () => {
+        if (memoryHash === hash) return;
+        const existing = await sql().one(`SELECT 1 AS ok FROM content_imports WHERE content_hash = $1`, [hash]);
+        if (!existing) await importDirectory(dir, { hash });
+        memoryHash = hash;
+      });
+    }
+  }
+  try {
+    await ensurePortraitBlobs(dir);
+  } catch {
+    if (!portraitErrorLogged) {
+      portraitErrorLogged = true;
+      console.error("portrait import failed");
+    }
+  }
 }
 
 export function missingRelation(error: unknown): boolean {

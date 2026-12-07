@@ -109,6 +109,7 @@ export type Reveal = {
   character_id?: string;
   emoji?: EmojiEntry[];
   rounds?: RevealRound[];
+  portrait_url?: string;
 };
 
 export type TraitCharacter = {

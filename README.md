@@ -2,13 +2,15 @@
 
 HTTP API and Discord interactions for Bibdle, a KJV-only daily Bible guessing game. Discord is the daily game (slash commands and an Activity). The web app is unlimited practice and stores nothing.
 
-The API contract is [docs/api.md](docs/api.md) (v0.2). Game slugs are `classic`, `quote`, `emoji`, `verse`, and `scripture-or-shakespeare`.
+The API contract is [docs/api.md](docs/api.md) (v0.3). Game slugs are `classic`, `quote`, `emoji`, `verse`, and `scripture-or-shakespeare`.
 
 ## Stack
 
 Netlify Functions and one scheduled function. Postgres is any standard database, including Neon, through `DATABASE_URL`. The SQL is plain Postgres. There is no Netlify Database provisioning. Schema migrations live in `db/migrations`. Deploy runs them with `pg`, then imports puzzles. The first request applies any migration that is still pending.
 
 The runtime uses the URL as given. On Neon that is the pooled host (it contains `-pooler`) and `sslmode=require`, with a pool of at most 2 connections per function instance. Migrations open one direct connection. The direct host is the pooled host with `-pooler` removed, so there is no second secret. Any host other than `localhost` or `127.0.0.1` must set `sslmode` to `require`, `prefer`, `verify-ca`, or `verify-full`. Those modes verify the certificate with Node's default hostname check. `no-verify` is only for localhost. A remote URL with no `sslmode`, `sslmode=disable`, or an unknown mode does not connect: database routes return 503 `db_tls_required`, health reports `db_ok: false`, and the build skips migrations without logging the URL. Localhost and `127.0.0.1` without `sslmode` stay cleartext so local Postgres tests can connect. The URL is never logged.
+
+`content/portraits.tar.age` is age ciphertext of a tar of WebP portraits. Import decrypts it in memory and stages the images into that deploy's Netlify Blobs. The blob key is an HMAC of the character id under a key derived from `BIBDLE_PUZZLE_KEY`. Plaintext is not committed. If that variable is unset, portrait import is skipped with the rest of the import. Finished Classic, Quote, and Emoji games then return `reveal.portrait_url`. The image routes check that the game is finished before they serve bytes.
 
 The puzzle day is the America/Los_Angeles date at request time. The close-out function is scheduled at 07:00 and 08:00 UTC and returns before it opens a database connection unless that instant is midnight in Los Angeles. There is no hourly database job.
 
@@ -34,7 +36,7 @@ The Discord application id is `1577068495051558932`. It is public and lives in c
 
 ## Content
 
-`content/recipient.txt` is the public age recipient. The committed `content/*.gz.age` files, including `content/m2/`, are gzip, then age, and stay ciphertext. The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It never writes plaintext. It loads the root batch, then each later batch, and merges puzzles and schedules. If `DATABASE_URL` is unset, the build logs that it is skipping migrations and import, and the deploy succeeds. If `BIBDLE_PUZZLE_KEY` is unset, import logs that it is skipping and the deploy continues. `/api/health` reports each unset variable. `content_imported` stays null until a later import can be counted.
+`content/recipient.txt` is the public age recipient. The committed `content/*.gz.age` files, including `content/m2/`, are gzip, then age, and stay ciphertext. The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It never writes puzzle plaintext into the repository. `content/portraits.tar.age` is staged into the deploy blob store during that same import, as described above. It loads the root batch, then each later batch, and merges puzzles and schedules. If `DATABASE_URL` is unset, the build logs that it is skipping migrations and import, and the deploy succeeds. If `BIBDLE_PUZZLE_KEY` is unset, import logs that it is skipping and the deploy continues. `/api/health` reports each unset variable. `content_imported` stays null until a later import can be counted.
 
 ```bash
 npm run encrypt -- --input /path/to/private/plaintext --out content

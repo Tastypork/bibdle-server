@@ -14,7 +14,9 @@ Each other file is gzip-compressed JSON or text, then age-encrypted to that reci
 - `kjv.json.gz.age`
 - `pg100.txt.gz.age`
 
-The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It does not write plaintext. If that variable is unset, import logs a line and skips so the deploy still succeeds. `GET /api/health` then reports the variable unset.
+The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It does not write puzzle plaintext into the repository. If that variable is unset, import logs a line and skips so the deploy still succeeds. `GET /api/health` then reports the variable unset.
+
+`portraits.tar.age` is age ciphertext of a tar of WebP files, not gzip JSON. Import decrypts it in memory. During the build it stages each image under `.netlify/blobs/deploy` for that deploy's blob store. The blob key is an HMAC-SHA256 of the character id, using a key derived from `BIBDLE_PUZZLE_KEY`. The same step is skipped when that variable is unset. Tests use a generated image, not this file.
 
 `content/` is the first batch. `content/m2/` is the next batch and holds the six game files only (`classic`, `quote`, `emoji`, `verse`, `scripture-or-shakespeare`, and `schedule`). The importer loads the root batch, then `m2`, and merges puzzles and schedules. A repeated puzzle id, a repeated date for one game, or a schedule row whose puzzle id is missing fails the import. Importing the same batches again updates rows in place. `pg100.txt.gz.age` in the root is the full Project Gutenberg eBook 100 and is shared by every batch.
 

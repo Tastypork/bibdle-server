@@ -46,6 +46,20 @@ export async function encryptString(plaintext: string, recipient: string): Promi
   return armor.encode(ciphertext);
 }
 
+export async function encryptAge(plain: Uint8Array, recipient: string): Promise<Uint8Array> {
+  const encrypter = new Encrypter();
+  encrypter.addRecipient(recipient);
+  return encrypter.encrypt(plain);
+}
+
+export async function decryptAge(ciphertext: Uint8Array, identity: string): Promise<Uint8Array> {
+  const decrypter = new Decrypter();
+  decrypter.addIdentity(extractIdentity(identity));
+  const header = Buffer.from(ciphertext.subarray(0, Math.min(24, ciphertext.byteLength))).toString("utf8");
+  const payload = header.startsWith("-----BEGIN AGE") ? armor.decode(Buffer.from(ciphertext).toString("utf8")) : ciphertext;
+  return decrypter.decrypt(payload, "uint8array");
+}
+
 export async function decryptString(armored: string, identity: string): Promise<string> {
   const decrypter = new Decrypter();
   decrypter.addIdentity(extractIdentity(identity));
