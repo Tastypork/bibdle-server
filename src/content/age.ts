@@ -15,6 +15,17 @@ export function extractIdentity(raw: string): string {
   return line;
 }
 
+/** Recipient lines in an age header. Does not decrypt and does not return the body. */
+export function recipientStanzaTypes(ciphertext: Uint8Array): string[] {
+  const headerEnd = Buffer.from(ciphertext).indexOf("\n---");
+  if (headerEnd < 0) throw new Error("age header is missing its end marker");
+  const header = Buffer.from(ciphertext.subarray(0, headerEnd)).toString("utf8");
+  return header
+    .split("\n")
+    .filter((line) => line.startsWith("-> "))
+    .map((line) => line.slice(3).split(" ")[0] ?? "");
+}
+
 export function extractRecipient(raw: string): string {
   const line = raw
     .split(/\r?\n/)

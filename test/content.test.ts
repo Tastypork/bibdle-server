@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { generateAgeIdentity } from "../src/content/age.ts";
+import { generateAgeIdentity, recipientStanzaTypes } from "../src/content/age.ts";
 import { extractRecipient } from "../src/content/age.ts";
+import { decryptGzipped } from "../src/content/layout.ts";
 import { importDirectory, scheduleMinDays } from "../src/content/import.ts";
 import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, encryptParts, mergeContentParts, modeFilesFromParts, partsFromModeFiles } from "../src/content/layout.ts";
 import { validateContent, type ModeFile } from "../src/content/validate.ts";
@@ -77,7 +79,7 @@ describe("age round trip", () => {
 
   it("commits the public recipient and skips import when the private key is unset", async () => {
     const text = await readFile("content/recipient.txt", "utf8");
-    assert.equal(text.trim(), "age1d4l9gajsu4krs85w0ygzth8pw5zs6zf78dqy74qz9v6s7s55wqjscvyv6u");
+    assert.equal(text.trim(), "age1tqh7a0xzumxecffu03xd0qfpjn8a3y83mdl25c6sa4acqnyvsgls7utayg");
     assert.equal(text.split(/\n/).some((line) => line.trim().startsWith("AGE-SECRET-KEY")), false);
     assert.equal(extractRecipient(text), text.trim());
     delete process.env.BIBDLE_SCHEDULE_MIN_DAYS;
@@ -86,7 +88,71 @@ describe("age round trip", () => {
     const relaxed = validateContent(files, { today, minDays: scheduleMinDays() });
     assert.ok(relaxed.warnings.some((warning) => warning.includes("under 120")));
   });
+
+  it("commits every age file to exactly one X25519 recipient", async () => {
+    const files = await agePaths("content");
+    assert.ok(files.length > 0);
+    for (const file of files) {
+      const types = recipientStanzaTypes(await readFile(file));
+      assert.deepEqual(types, ["X25519"], file);
+    }
+  });
+
+  it("encrypts with only the configured throwaway recipient and decrypts with that identity", async () => {
+    const { identity, recipient } = await generateAgeIdentity();
+    const root = await mkdtemp(path.join(tmpdir(), "bibdle-encrypt-"));
+    const input = path.join(root, "plain");
+    const out = path.join(root, "cipher");
+    const pubkey = path.join(root, "recipient.txt");
+    await mkdir(input);
+    const marker = { marker: "throwaway-fixture" };
+    const encoded = JSON.stringify(marker);
+    for (const name of [
+      "classic.json",
+      "quote.json",
+      "emoji.json",
+      "verse.json",
+      "scripture-or-shakespeare.json",
+      "schedule.json",
+      "census.json",
+      "kjv.json",
+    ]) {
+      await writeFile(path.join(input, name), encoded);
+    }
+    await writeFile(path.join(input, "pg100.txt"), "throwaway-bard");
+    await writeFile(pubkey, `${recipient}\n`);
+    const result = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "scripts/encrypt.ts", "--input", input, "--out", out, "--pubkey", pubkey],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.includes("AGE-SECRET-KEY"), false);
+    assert.equal(result.stderr.includes("AGE-SECRET-KEY"), false);
+    assert.equal(result.stdout.includes(recipient), false);
+    const written = (await readdir(out)).filter((name) => name.endsWith(".age")).sort();
+    assert.ok(written.length > 0);
+    for (const name of written) {
+      const bytes = await readFile(path.join(out, name));
+      assert.deepEqual(recipientStanzaTypes(bytes), ["X25519"], name);
+      assert.equal(Buffer.from(bytes).includes(identity), false);
+      assert.equal(Buffer.from(bytes).includes(recipient), false);
+      const plain = Buffer.from(await decryptGzipped(bytes, identity)).toString("utf8");
+      const expected = name === "pg100.txt.gz.age" ? "throwaway-bard" : encoded;
+      assert.equal(plain, expected);
+    }
+  });
 });
+
+async function agePaths(dir: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...(await agePaths(full)));
+    else if (entry.name.endsWith(".age")) found.push(full);
+  }
+  return found.sort();
+}
 
 function puzzleCount(files: ModeFile[]): number {
   return files.reduce((sum, file) => sum + (Array.isArray(file.puzzles) ? file.puzzles.length : 0), 0);
