@@ -9,6 +9,14 @@ export class ApiError extends Error {
   }
 }
 
+/** DATABASE_URL is missing. Database routes fail closed. The message contains no connection details. */
+export class DbNotConfiguredError extends ApiError {
+  constructor() {
+    super(503, "db_not_configured", "Database is not configured.");
+    this.name = "DbNotConfiguredError";
+  }
+}
+
 export class ContentError extends Error {
   constructor(public problems: string[]) {
     super(problems.join("\n"));

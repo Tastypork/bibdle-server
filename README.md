@@ -6,9 +6,11 @@ The API contract is [docs/api.md](docs/api.md) (v0.2). Game slugs are `classic`,
 
 ## Stack
 
-Netlify Functions and one scheduled function. Postgres through `@netlify/database` and `NETLIFY_DB_URL`. The SQL is plain Postgres. Schema migrations live in `netlify/database/migrations` and Netlify applies them on deploy.
+Netlify Functions and one scheduled function. Postgres is any standard database, including Neon, through `DATABASE_URL`. The SQL is plain Postgres. There is no Netlify Database provisioning. Schema migrations live in `db/migrations`. Deploy runs them with `pg`, then imports puzzles. The first request applies any migration that is still pending.
 
-The puzzle day is the America/Los_Angeles date at request time. The close-out function is scheduled at 07:00 and 08:00 UTC and returns before it opens a database connection unless that instant is midnight in Los Angeles. There is no hourly database job. The free plan wakes the database only for requests and that one midnight run.
+The runtime uses the URL as given. On Neon that is the pooled host (it contains `-pooler`) and `sslmode=require`, with a pool of at most 2 connections per function instance. Migrations open one direct connection. The direct host is the pooled host with `-pooler` removed, so there is no second secret. `sslmode` follows libpq: `require` encrypts, `verify-full` also checks the certificate, and a URL without `sslmode` stays unencrypted. The URL is never logged.
+
+The puzzle day is the America/Los_Angeles date at request time. The close-out function is scheduled at 07:00 and 08:00 UTC and returns before it opens a database connection unless that instant is midnight in Los Angeles. There is no hourly database job.
 
 ## Environment
 
@@ -21,18 +23,18 @@ Secrets come only from the environment. `.env` is gitignored. Copy `.env.example
 | `DISCORD_CLIENT_SECRET` | yes, for Activity login | OAuth client secret. Scopes are `identify` and `guilds.members.read`. |
 | `BIBDLE_PUZZLE_KEY` | yes, to import puzzles | age identity (`AGE-SECRET-KEY-1...`). Never committed. |
 | `BIBDLE_SESSION_SECRET` | yes | HMAC key for Activity session tokens and practice tokens. |
-| `NETLIFY_DB_URL` | injected by Netlify | Postgres connection string. Local tests point this at a local database. |
+| `DATABASE_URL` | yes, for any route that reads or writes | Pooled Postgres URL. On Neon, the host contains `-pooler` and the query includes `sslmode=require`. |
 | `DISCORD_TEST_GUILD_ID` | register script only | Guild id for `npm run register-commands`. Not committed. |
 | `BIBDLE_SCHEDULE_MIN_DAYS` | no | Fail import when fewer than this many days are scheduled ahead. Default 0 for this short test batch. Under 120 days is always a warning. |
 | `DISCORD_API_BASE` | no | Discord API origin. Default `https://discord.com/api/v10`. Tests point it at a fake server. |
 
 The Discord application id is `1577068495051558932`. It is public and lives in code.
 
-`GET /api/health` reports a boolean for each of `DISCORD_BOT_TOKEN`, `DISCORD_PUBLIC_KEY`, `DISCORD_CLIENT_SECRET`, `BIBDLE_PUZZLE_KEY`, `BIBDLE_SESSION_SECRET`, `DISCORD_TEST_GUILD_ID`, and `NETLIFY_DB_URL`, plus `db_ok` and `content_imported` (the puzzle row count). It never returns a value, length, or prefix. Calling it wakes the database, so use it as a manual or one-off deploy check, not a frequent monitor.
+`GET /api/health` reports a boolean for each of `DISCORD_BOT_TOKEN`, `DISCORD_PUBLIC_KEY`, `DISCORD_CLIENT_SECRET`, `BIBDLE_PUZZLE_KEY`, `BIBDLE_SESSION_SECRET`, `DISCORD_TEST_GUILD_ID`, and `DATABASE_URL`, plus `db_ok` and `content_imported` (the puzzle row count). It never returns a value, length, or prefix. `db_ok` is false when `DATABASE_URL` is unset, and other database routes then return 503 `db_not_configured`. An interaction with a missing or invalid signature is still 401. Calling health when the database is configured wakes it, so use it as a manual or one-off deploy check, not a frequent monitor.
 
 ## Content
 
-`content/recipient.txt` is the public age recipient. The committed `content/*.gz.age` files are gzip, then age, and stay ciphertext. The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It never writes plaintext. If `BIBDLE_PUZZLE_KEY` is unset, import logs that it is skipping and the deploy continues. `/api/health` reports the variable unset and `content_imported` stays 0 until a later import.
+`content/recipient.txt` is the public age recipient. The committed `content/*.gz.age` files are gzip, then age, and stay ciphertext. The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It never writes plaintext. If `DATABASE_URL` is unset, the build logs that it is skipping migrations and import, and the deploy succeeds. If `BIBDLE_PUZZLE_KEY` is unset, import logs that it is skipping and the deploy continues. `/api/health` reports each unset variable. `content_imported` stays null until a later import can be counted.
 
 ```bash
 npm run encrypt -- --input /path/to/private/plaintext --out content
@@ -42,20 +44,20 @@ The plaintext directory holds `classic.json`, `quote.json`, `emoji.json`, `verse
 
 `BIBDLE_SCHEDULE_MIN_DAYS` defaults to 0 for this milestone so the short test batch (2026-11-30 through 2027-01-03) can deploy. A horizon under 120 days is still a warning. The 30-day failure remains available by setting the variable.
 
-On Netlify, migrations run after the build command. The build upserts when the tables already exist and the key is set. The first request after a new schema imports anything the build could not write yet.
+On deploy, migrations run before import. Each file is applied once, recorded in `schema_migrations`, and guarded by an advisory lock so overlapping deploys and cold starts are safe. The first request applies any migration that is still pending, then imports anything the build could not write yet. The game schema itself is unchanged.
 
 ## Local checks
 
 ```bash
 createdb bibdle   # or any local Postgres
-export NETLIFY_DB_URL=postgres://USER:PASSWORD@127.0.0.1:5432/bibdle
+export DATABASE_URL=postgres://USER:PASSWORD@127.0.0.1:5432/bibdle
 export BIBDLE_SESSION_SECRET=local-dev-secret
 npm install
 npm test
 npm run build
 ```
 
-`npm test` runs the unit, integration, and end-to-end tests against that Postgres. The end-to-end test signs fake Discord interactions and runs start, guesses, reveal, the result square, the per-server board, and the practice spoiler rule. `npm run build` typechecks and skips import when no key and no ciphertext are present.
+`npm test` runs the unit, integration, and end-to-end tests against that Postgres. The end-to-end test signs fake Discord interactions and runs start, guesses, reveal, the result square, the per-server board, and the practice spoiler rule. `npm run build` typechecks, migrates when `DATABASE_URL` is set, and skips import when no key is present. With `DATABASE_URL` unset, the build skips both steps and still succeeds.
 
 `npm run dev` serves the API on port 8787. `npm run register-commands` registers `/start`, `/scoreboard`, and `/leaderboard` on `DISCORD_TEST_GUILD_ID` only.
 
@@ -64,11 +66,10 @@ npm run build
 This repo does not deploy, publish the Discord app, or talk to a real server.
 
 - Put the age recipient in `content/recipient.pub`, encrypt the real batch, and commit only the ciphertext.
-- Set the env vars above on the Netlify site. Netlify injects `NETLIFY_DB_URL` after the database is enabled.
-- The site must be on a credit-based Netlify plan so Netlify Database exists.
+- Set the env vars above on the Netlify site. `DATABASE_URL` is the Neon pooled connection string (`sslmode=require`). The site does not use Netlify Database.
 - Run `npm run register-commands` against the dummy guild once the bot token and test guild id are set.
 - Install the bot on that dummy server with Send Messages, Attach Files, and Embed Links.
-- Confirm a preview deploy's `/api/health` shows the booleans, `db_ok: true`, and a `content_imported` count above zero.
+- Confirm a preview deploy's `/api/health` shows the booleans. With the database URL and puzzle key set, `db_ok` is true and `content_imported` is above zero. Without the URL, `DATABASE_URL` and `db_ok` are false and the preview still deploys.
 
 ## Notice
 

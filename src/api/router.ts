@@ -3,12 +3,12 @@ import { ensureMembership, markHelpSeen, noteLaunch, upsertPlayer, type PlayerRo
 import { bookGuessList } from "../content/books.ts";
 import { buildCharacterGuessList, contentHashOf, type GuessSource } from "../content/guess-list.ts";
 import { ensureImported } from "../content/import.ts";
-import { sql } from "../db.ts";
+import { databaseUrl, sql } from "../db.ts";
 import { DiscordApi } from "../discord/api.ts";
 import { handleInteraction } from "../discord/interactions.ts";
 import { refreshLiveEmbed } from "../discord/live.ts";
 import { env, requireEnv } from "../env.ts";
-import { ApiError } from "../errors.ts";
+import { ApiError, DbNotConfiguredError } from "../errors.ts";
 import { apiError, json } from "../http.ts";
 import { leaderboard, scoreboard } from "../game/boards.ts";
 import { practiceGuess, nextPractice } from "../game/practice.ts";
@@ -42,6 +42,7 @@ async function route(request: Request, context: RequestContext): Promise<Respons
     if (request.method !== "GET") return methodNotAllowed();
     return json(await healthReport());
   }
+  if (!databaseUrl()) throw new DbNotConfiguredError();
   await ensureImported();
 
   if (path === "/api/auth/discord" && request.method === "POST") return authDiscord(request);

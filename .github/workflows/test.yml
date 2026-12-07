@@ -22,7 +22,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      NETLIFY_DB_URL: postgres://bibdle:bibdle@127.0.0.1:5432/bibdle
+      DATABASE_URL: postgres://bibdle:bibdle@127.0.0.1:5432/bibdle
       BIBDLE_SESSION_SECRET: ci-session-secret
       TZ: UTC
     steps:

@@ -9,7 +9,7 @@ export const HEALTH_ENV_NAMES = [
   "BIBDLE_PUZZLE_KEY",
   "BIBDLE_SESSION_SECRET",
   "DISCORD_TEST_GUILD_ID",
-  "NETLIFY_DB_URL",
+  "DATABASE_URL",
 ] as const;
 
 export type HealthEnvName = (typeof HEALTH_ENV_NAMES)[number];
@@ -29,6 +29,7 @@ function envFlags(): Record<HealthEnvName, boolean> {
 
 export async function healthReport(): Promise<HealthReport> {
   const flags = envFlags();
+  if (!flags.DATABASE_URL) return { env: flags, db_ok: false, content_imported: null };
   try {
     await sql().one("SELECT 1 AS ok");
   } catch {

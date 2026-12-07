@@ -1,5 +1,5 @@
 -- Bibdle Milestone 1 schema. Plain Postgres only.
--- Netlify applies this file on deploy. Do not run it against a hosted database by hand.
+-- scripts/migrate.ts applies this file. The statements below are unchanged.
 -- games.points is the hidden score (0 through 6). No API response may select it for a client.
 
 CREATE TABLE players (

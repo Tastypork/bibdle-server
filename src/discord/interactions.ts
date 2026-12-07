@@ -1,7 +1,8 @@
 import { ensureMembership, noteLaunch, upsertPlayer } from "../auth/players.ts";
 import { ensureImported } from "../content/import.ts";
-import { sql } from "../db.ts";
+import { databaseUrl, sql } from "../db.ts";
 import { json, text } from "../http.ts";
+import { DbNotConfiguredError } from "../errors.ts";
 import { env } from "../env.ts";
 import { formatRows, leaderboard, scoreboard } from "../game/boards.ts";
 import { boxEmoji, MODE_LABEL, MODE_ORDER, parseMode } from "../modes.ts";
@@ -33,6 +34,7 @@ export async function handleInteraction(request: Request, waitUntil?: (promise: 
     return text("invalid request signature", 401);
   }
   if (interaction.type === 1) return json({ type: 1 });
+  if (!databaseUrl()) throw new DbNotConfiguredError();
   if (interaction.type !== 2 || !interaction.token) {
     return json({ type: 4, data: { content: "Bibdle doesn't use that interaction." } });
   }

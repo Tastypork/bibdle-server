@@ -18,6 +18,7 @@ Points are never returned. Answers, references, and the first-letter hint are re
 | `invalid_guess` | The guess is not a guess-list id, was already used, or the body is malformed. |
 | `not_found` | Unknown game, missing puzzle, or unknown guess-list hash. |
 | `rate_limited` | Too many guesses in a short window. |
+| `db_not_configured` | `DATABASE_URL` is unset. Database routes return 503. `/api/health` still returns 200. An unsigned `POST /api/interactions` is still 401. |
 
 Times are ISO 8601 UTC. `date_pt` is the America/Los_Angeles date, `YYYY-MM-DD`.
 
@@ -217,17 +218,17 @@ Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display
     "BIBDLE_PUZZLE_KEY": false,
     "BIBDLE_SESSION_SECRET": true,
     "DISCORD_TEST_GUILD_ID": false,
-    "NETLIFY_DB_URL": true
+    "DATABASE_URL": true
   },
   "db_ok": true,
   "content_imported": 210
 }
 ```
 
-Each env entry is only a boolean: whether that variable is set. Values, lengths, and prefixes are not returned. `db_ok` is true when `SELECT 1` succeeds. `content_imported` is the number of puzzle rows, or `null` when that count cannot be read. A number above zero means an import has landed.
+Each env entry is only a boolean: whether that variable is set. Values, lengths, and prefixes are not returned. `DATABASE_URL` is false when that variable is unset, and `db_ok` is then false without opening a connection. When the variable is set, `db_ok` is true only if `SELECT 1` succeeds. `content_imported` is the number of puzzle rows, or `null` when that count cannot be read (including when the database is not configured). A number above zero means an import has landed.
 
-The route reads the database. Do not poll it on a timer. On the free plan the database should wake only for real requests and the midnight close-out.
+Database routes other than health fail closed with 503 `db_not_configured` when `DATABASE_URL` is unset. Do not poll health on a timer. A configured database should wake only for real requests and the midnight close-out.
 
 ## Discord
 
-`POST /api/interactions` verifies the request signature, answers a ping, and defers slash commands before a webhook follow-up. Commands are `/start`, `/scoreboard`, and `/leaderboard`.
+`POST /api/interactions` verifies the request signature before it touches the database. A missing or invalid signature is plain text `invalid request signature` with status 401. A valid ping is `{ "type": 1 }`. A verified command is deferred (`type` 5) and finished with a webhook follow-up. Commands are `/start`, `/scoreboard`, and `/leaderboard`. If `DATABASE_URL` is unset, a verified command returns 503 `db_not_configured` instead of deferring.

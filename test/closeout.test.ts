@@ -11,16 +11,16 @@ useDatabase();
 
 describe("close-out", () => {
   it("does not open the database off the Pacific midnight hour", async () => {
-    const saved = process.env.NETLIFY_DB_URL;
+    const saved = process.env.DATABASE_URL;
     await closePool();
-    process.env.NETLIFY_DB_URL = "postgres://canary-off-hour-db@127.0.0.1:1/nope";
+    process.env.DATABASE_URL = "postgres://canary-off-hour-db@127.0.0.1:1/nope";
     try {
       const off = new Date("2026-07-15T08:05:00Z");
       assert.notEqual(laHour(off), 0);
       const result = await runScheduledCloseOut(off);
       assert.deepEqual(result, { acted: false, summarized: 0 });
     } finally {
-      process.env.NETLIFY_DB_URL = saved;
+      process.env.DATABASE_URL = saved;
       await closePool();
     }
   });

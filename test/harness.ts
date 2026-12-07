@@ -1,22 +1,17 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach } from "node:test";
-import { readFile } from "node:fs/promises";
 import { newSession, readToken } from "../src/auth/tokens.ts";
 import { ensureMembership, upsertPlayer } from "../src/auth/players.ts";
-import { closePool, sql } from "../src/db.ts";
+import { closePool, ensureMigrated, sql } from "../src/db.ts";
 import { handleRequest } from "../src/api/router.ts";
 
 export function useDatabase(): void {
   before(async () => {
     process.env.BIBDLE_SESSION_SECRET ??= "test-session-secret-value";
-    if (!process.env.NETLIFY_DB_URL) {
-      throw new Error("Set NETLIFY_DB_URL to a local Postgres database before running tests.");
+    if (!process.env.DATABASE_URL) {
+      throw new Error("Set DATABASE_URL to a local Postgres database before running tests.");
     }
-    const existing = await sql().one<{ name: string | null }>("SELECT to_regclass('public.players') AS name");
-    if (!existing?.name) {
-      const migration = await readFile("netlify/database/migrations/0001_init/migration.sql", "utf8");
-      await sql().all(migration);
-    }
+    await ensureMigrated();
   });
 
   beforeEach(async () => {

@@ -18,7 +18,7 @@ type OpenGame = {
 /**
  * Scheduled at 07:00 and 08:00 UTC. Only the invocation that lands on
  * midnight in America/Los_Angeles opens the database. The other returns
- * immediately so the free-plan database is not woken twice.
+ * immediately so a sleeping database is not woken twice.
  */
 export async function runScheduledCloseOut(now = new Date()): Promise<{ acted: boolean; summarized: number }> {
   if (laHour(now) !== 0) return { acted: false, summarized: 0 };
