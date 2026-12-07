@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { env } from "./env.ts";
-import { DbNotConfiguredError } from "./errors.ts";
+import { DbNotConfiguredError, DbTlsRequiredError } from "./errors.ts";
 
 // Return SQL date columns as YYYY-MM-DD strings so Pacific days don't shift.
 pg.types.setTypeParser(1082, (value) => value);
@@ -55,7 +55,27 @@ function requireDatabaseUrl(): string {
   return url;
 }
 
-/** libpq sslmode, read from the URL only. Absent means the server's default (no TLS on local Postgres). */
+function connectionHost(connectionString: string): string {
+  const match = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]*)/.exec(connectionString);
+  if (!match) return "";
+  const authority = match[1] ?? "";
+  const at = authority.lastIndexOf("@");
+  const hostport = at === -1 ? authority : authority.slice(at + 1);
+  if (hostport.startsWith("[")) {
+    const end = hostport.indexOf("]");
+    return end === -1 ? "" : hostport.slice(1, end);
+  }
+  const colon = hostport.lastIndexOf(":");
+  if (colon !== -1 && /^\d+$/.test(hostport.slice(colon + 1))) return hostport.slice(0, colon);
+  return hostport;
+}
+
+function isLocalDatabaseHost(host: string): boolean {
+  const name = host.toLowerCase();
+  return name === "localhost" || name === "127.0.0.1";
+}
+
+/** libpq sslmode, read from the URL only. */
 function sslMode(connectionString: string): string | undefined {
   const query = connectionString.indexOf("?");
   if (query === -1) return undefined;
@@ -82,40 +102,38 @@ function withoutSslMode(connectionString: string): string {
   return kept.length === 0 ? connectionString.slice(0, query) : `${connectionString.slice(0, query)}?${kept.join("&")}`;
 }
 
-function sslOption(mode: string | undefined): pg.PoolConfig["ssl"] {
-  switch (mode) {
-    case undefined:
-      return undefined;
-    case "disable":
-      return false;
-    case "verify-full":
-      return { rejectUnauthorized: true };
-    case "verify-ca":
-      return { rejectUnauthorized: true, checkServerIdentity: () => undefined };
-    case "prefer":
-    case "require":
-    case "no-verify":
-      // libpq `require` encrypts and does not verify the certificate. Neon asks for this mode.
-      return { rejectUnauthorized: false };
-    default:
-      return { rejectUnauthorized: false };
-  }
-}
+const VERIFIED_SSL_MODES = new Set(["require", "prefer", "verify-ca", "verify-full"]);
 
-function connectConfig(connectionString: string): pg.PoolConfig {
+/**
+ * pg settings for one connection string. Remote hosts must use a verifying
+ * sslmode. Localhost without sslmode stays cleartext for local Postgres.
+ * This never opens a connection and never includes the URL in an error.
+ */
+export function postgresConfig(connectionString: string): pg.PoolConfig {
   const mode = sslMode(connectionString);
+  const local = isLocalDatabaseHost(connectionHost(connectionString));
   const config: pg.PoolConfig = {
     connectionString: mode ? withoutSslMode(connectionString) : connectionString,
     connectionTimeoutMillis: 10_000,
   };
-  const ssl = sslOption(mode);
-  if (ssl !== undefined) config.ssl = ssl;
-  return config;
+  if (local && (mode === undefined || mode === "disable")) {
+    if (mode === "disable") config.ssl = false;
+    return config;
+  }
+  if (local && mode === "no-verify") {
+    config.ssl = { rejectUnauthorized: false };
+    return config;
+  }
+  if (VERIFIED_SSL_MODES.has(mode ?? "")) {
+    config.ssl = { rejectUnauthorized: true };
+    return config;
+  }
+  throw new DbTlsRequiredError();
 }
 
 function openPool(connectionString: string): pg.Pool {
   const pool = new pg.Pool({
-    ...connectConfig(connectionString),
+    ...postgresConfig(connectionString),
     max: POOL_MAX,
     idleTimeoutMillis: 1_000,
     allowExitOnIdle: true,
@@ -127,7 +145,7 @@ function openPool(connectionString: string): pg.Pool {
 }
 
 function openClient(connectionString: string): pg.Client {
-  const client = new pg.Client(connectConfig(connectionString));
+  const client = new pg.Client(postgresConfig(connectionString));
   client.on("error", () => {
     // Do not log. The message can include the host.
   });

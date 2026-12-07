@@ -19,6 +19,7 @@ Points are never returned. Answers, references, and the first-letter hint are re
 | `not_found` | Unknown game, missing puzzle, or unknown guess-list hash. |
 | `rate_limited` | Too many guesses in a short window. |
 | `db_not_configured` | `DATABASE_URL` is unset. Database routes return 503. `/api/health` still returns 200. An unsigned `POST /api/interactions` is still 401. |
+| `db_tls_required` | `DATABASE_URL` points at a remote host without verified TLS (`sslmode` missing, `disable`, `no-verify`, or unknown). Database routes return 503. `/api/health` still returns 200 with `db_ok: false`. |
 
 Times are ISO 8601 UTC. `date_pt` is the America/Los_Angeles date, `YYYY-MM-DD`.
 
@@ -225,7 +226,7 @@ Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display
 }
 ```
 
-Each env entry is only a boolean: whether that variable is set. Values, lengths, and prefixes are not returned. `DATABASE_URL` is false when that variable is unset, and `db_ok` is then false without opening a connection. When the variable is set, `db_ok` is true only if `SELECT 1` succeeds. `content_imported` is the number of puzzle rows, or `null` when that count cannot be read (including when the database is not configured). A number above zero means an import has landed.
+Each env entry is only a boolean: whether that variable is set. Values, lengths, and prefixes are not returned. `DATABASE_URL` is false when that variable is unset, and `db_ok` is then false without opening a connection. When the variable is set, `db_ok` is true only if `SELECT 1` succeeds. A remote URL without verified TLS leaves `db_ok` false and does not open a connection. `content_imported` is the number of puzzle rows, or `null` when that count cannot be read (including when the database is not configured). A number above zero means an import has landed.
 
 Database routes other than health fail closed with 503 `db_not_configured` when `DATABASE_URL` is unset. Do not poll health on a timer. A configured database should wake only for real requests and the midnight close-out.
 

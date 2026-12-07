@@ -17,6 +17,14 @@ export class DbNotConfiguredError extends ApiError {
   }
 }
 
+/** A remote database URL does not require verified TLS. The message contains no connection details. */
+export class DbTlsRequiredError extends ApiError {
+  constructor() {
+    super(503, "db_tls_required", "Database TLS is required.");
+    this.name = "DbTlsRequiredError";
+  }
+}
+
 export class ContentError extends Error {
   constructor(public problems: string[]) {
     super(problems.join("\n"));

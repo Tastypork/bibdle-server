@@ -3,7 +3,7 @@ import { ensureMembership, markHelpSeen, noteLaunch, upsertPlayer, type PlayerRo
 import { bookGuessList } from "../content/books.ts";
 import { buildCharacterGuessList, contentHashOf, type GuessSource } from "../content/guess-list.ts";
 import { ensureImported } from "../content/import.ts";
-import { databaseUrl, sql } from "../db.ts";
+import { databaseUrl, postgresConfig, sql } from "../db.ts";
 import { DiscordApi } from "../discord/api.ts";
 import { handleInteraction } from "../discord/interactions.ts";
 import { refreshLiveEmbed } from "../discord/live.ts";
@@ -42,7 +42,9 @@ async function route(request: Request, context: RequestContext): Promise<Respons
     if (request.method !== "GET") return methodNotAllowed();
     return json(await healthReport());
   }
-  if (!databaseUrl()) throw new DbNotConfiguredError();
+  const configuredUrl = databaseUrl();
+  if (!configuredUrl) throw new DbNotConfiguredError();
+  postgresConfig(configuredUrl);
   await ensureImported();
 
   if (path === "/api/auth/discord" && request.method === "POST") return authDiscord(request);

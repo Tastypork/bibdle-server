@@ -1,6 +1,6 @@
 import { ensureMembership, noteLaunch, upsertPlayer } from "../auth/players.ts";
 import { ensureImported } from "../content/import.ts";
-import { databaseUrl, sql } from "../db.ts";
+import { databaseUrl, postgresConfig, sql } from "../db.ts";
 import { json, text } from "../http.ts";
 import { DbNotConfiguredError } from "../errors.ts";
 import { env } from "../env.ts";
@@ -34,7 +34,9 @@ export async function handleInteraction(request: Request, waitUntil?: (promise: 
     return text("invalid request signature", 401);
   }
   if (interaction.type === 1) return json({ type: 1 });
-  if (!databaseUrl()) throw new DbNotConfiguredError();
+  const configuredUrl = databaseUrl();
+  if (!configuredUrl) throw new DbNotConfiguredError();
+  postgresConfig(configuredUrl);
   if (interaction.type !== 2 || !interaction.token) {
     return json({ type: 4, data: { content: "Bibdle doesn't use that interaction." } });
   }

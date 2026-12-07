@@ -1,4 +1,5 @@
 import { closePool, databaseUrl, redactSecrets, runMigrations } from "../src/db.ts";
+import { DbTlsRequiredError } from "../src/errors.ts";
 
 let code = 0;
 try {
@@ -9,8 +10,12 @@ try {
     console.log("Migrations are up to date.");
   }
 } catch (error) {
-  console.error(redactSecrets(error instanceof Error ? error.message : "migration failed"));
-  code = 1;
+  if (error instanceof DbTlsRequiredError) {
+    console.log(redactSecrets("DATABASE_URL requires TLS; skipping migrations."));
+  } else {
+    console.error(redactSecrets(error instanceof Error ? error.message : "migration failed"));
+    code = 1;
+  }
 } finally {
   await closePool().catch(() => undefined);
 }
