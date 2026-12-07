@@ -180,7 +180,7 @@ Guess caps are 6, except Scripture or Shakespeare which has 3 rounds. Guesses ar
 
 `GET /api/guess-list/:hash` returns the list with `Cache-Control: public, max-age=31536000, immutable`.
 
-Character entries: `{ "id", "name", "same_name_label"?, "aliases", "testament" }`. Book entries: `{ "id", "name", "aliases", "testament", "section", "chapters", "order" }`.
+Character entries: `{ "id", "name", "label"?, "aliases", "testament" }`. `label` is set when the name or an alias is shared. Book entries: `{ "id", "name", "aliases", "testament", "section", "chapters", "order" }`.
 
 ## Practice
 

@@ -60,7 +60,7 @@ function censusOf(person: Person, unlabeled: boolean) {
     tribe_basis: "stated",
     unsupportable_fields_v2: person.supportable ? [] : ["role"],
     classic_supportable_v2: person.supportable,
-    ...(person.label && !unlabeled ? { same_name_label: person.label } : {}),
+    ...(person.label && !unlabeled ? { label: person.label, label_ref: person.firstRef } : {}),
   };
 }
 
@@ -189,7 +189,7 @@ export function buildCorpus(options: CorpusOptions = {}): { today: string; files
           rounds: [
             { round: 1, source: "scripture", attribution: "Genesis 1:1", text: verseOne, word_count: words(verseOne) },
             { round: 2, source: "scripture", attribution: "Genesis 1:2", text: VERSE_TWO, word_count: words(VERSE_TWO) },
-            { round: 3, source: "shakespeare", attribution: "FAKE Play", text: BARD, word_count: words(BARD), lines: LINES, pg100_candidate: true },
+            { round: 3, source: "shakespeare", attribution: "FAKE Play", text: BARD, word_count: words(BARD), lines: LINES.length, pg100_candidate: 1 },
           ],
         });
       }
@@ -237,7 +237,7 @@ export function buildCorpus(options: CorpusOptions = {}): { today: string; files
       const extra = (id: string, seed: boolean) => ({
         id, split: "2-1", practice_seed: seed,
         rounds: [
-          { round: 1, source: "shakespeare", attribution: "FAKE Play", text: BARD, word_count: words(BARD), lines: LINES },
+          { round: 1, source: "shakespeare", attribution: "FAKE Play", text: BARD, word_count: words(BARD), lines: LINES.length },
           { round: 2, source: "scripture", attribution: "Genesis 1:2", text: VERSE_TWO, word_count: words(VERSE_TWO) },
           { round: 3, source: "scripture", attribution: "Exodus 1:1", text: kjv.verses["Exodus 1:1"], word_count: words(kjv.verses["Exodus 1:1"]) },
         ],

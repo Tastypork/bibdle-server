@@ -57,6 +57,7 @@ type Kjv = {
 type CharacterDraft = ImportedCharacter & {
   classicSupportable: boolean;
   disputed: boolean;
+  labelRef: string | null;
 };
 
 type ScheduleItem = {
@@ -173,12 +174,47 @@ function versesForRef(ref: string, kjv: Kjv): string[] | undefined {
   return verses;
 }
 
-function scriptureOk(text: string, kjv: Kjv, ref: string): boolean {
-  const referenced = versesForRef(ref, kjv);
-  if (referenced) {
-    if (referenced.join(" ") === text || referenced.join("\n") === text || referenced.join("") === text) return true;
-  }
-  return Object.values(kjv.verses).some((verse) => verse.includes(text));
+/** Join the verses named by `Book C:V` or `Book C:A-B` with one space. Undefined when the ref or any verse is missing. */
+export function referencedPassage(ref: string, kjv: Kjv): string | undefined {
+  const verses = versesForRef(ref, kjv);
+  if (!verses) return undefined;
+  return verses.join(" ");
+}
+
+function scriptureAgainstRef(
+  text: string,
+  kjv: Kjv | undefined,
+  ref: string,
+  how: "exact" | "substring",
+): "ok" | "unknown_ref" | "mismatch" {
+  if (!kjv || !text) return "unknown_ref";
+  const joined = referencedPassage(ref, kjv);
+  if (joined === undefined) return "unknown_ref";
+  if (how === "exact") return text === joined ? "ok" : "mismatch";
+  return joined.includes(text) ? "ok" : "mismatch";
+}
+
+function noteScripture(
+  id: string,
+  text: string,
+  kjv: Kjv | undefined,
+  ref: string,
+  how: "exact" | "substring",
+  problems: string[],
+): void {
+  const check = scriptureAgainstRef(text, kjv, ref, how);
+  if (check === "unknown_ref") problems.push(`${id} ref is unknown or a verse in the range is missing`);
+  else if (check === "mismatch" && how === "exact") problems.push(`${id} text does not equal the referenced verses`);
+  else if (check === "mismatch") problems.push(`${id} scripture text is not an exact substring of the canonical KJV`);
+}
+
+function parseSplit(value: unknown): { scripture: number; shakespeare: number } | undefined {
+  if (typeof value !== "string") return undefined;
+  const compact = value.trim().match(/^(\d+)\s*-\s*(\d+)$/);
+  if (compact) return { scripture: Number(compact[1]), shakespeare: Number(compact[2]) };
+  const display = value.trim().match(/^(\d+)\s+scripture\s*,\s*(\d+)\s+shakespeare$/i);
+  if (display) return { scripture: Number(display[1]), shakespeare: Number(display[2]) };
+  return undefined;
 }
 
 function rejectTitle(text: string, kjv: Kjv, label: string, problems: string[]) {
@@ -256,6 +292,7 @@ export function validateContent(files: ModeFile[], options: { today: string; min
       continue;
     }
     const aliases = raw.aliases === undefined ? [] : stringList(raw.aliases, `${id} aliases`, problems);
+    const label = censusLabel(raw);
     const firstRef = typeof raw.first_ref === "string" ? raw.first_ref : "";
     const fromRef = firstRef ? bookFromRef(firstRef) : undefined;
     if (firstRef && !fromRef) problems.push(`${id} first_ref does not start with a known book`);
@@ -268,7 +305,8 @@ export function validateContent(files: ModeFile[], options: { today: string; min
       id,
       name,
       aliases,
-      sameNameLabel: typeof raw.same_name_label === "string" && raw.same_name_label.trim() ? raw.same_name_label.trim() : null,
+      sameNameLabel: label,
+      labelRef: censusLabelRef(raw),
       testament,
       firstBook: book?.name ?? null,
       roles: Array.isArray(raw.roles) ? stringList(raw.roles, `${id} roles`, problems) : null,
@@ -299,10 +337,12 @@ export function validateContent(files: ModeFile[], options: { today: string; min
       gender: null,
       classicSupportable: false,
       disputed: false,
+      labelRef: null,
     };
     if (typeof raw.name === "string") base.name = raw.name;
     if (Array.isArray(raw.aliases)) base.aliases = stringList(raw.aliases, `${raw.id} aliases`, problems);
-    if (typeof raw.same_name_label === "string" && raw.same_name_label.trim()) base.sameNameLabel = raw.same_name_label.trim();
+    if ("label" in raw || "same_name_label" in raw) base.sameNameLabel = censusLabel(raw);
+    if ("label_ref" in raw) base.labelRef = censusLabelRef(raw);
     if (typeof raw.testament === "string") base.testament = canonicalTestament(raw.testament) ?? base.testament;
     if (typeof raw.first_book === "string") base.firstBook = findBook(raw.first_book)?.name ?? raw.first_book;
     if (Array.isArray(raw.roles)) base.roles = stringList(raw.roles, `${raw.id} roles`, problems);
@@ -414,9 +454,22 @@ export function validateContent(files: ModeFile[], options: { today: string; min
   if (problems.length > 0) throw new ContentError(problems);
   return {
     puzzles: imported,
-    characters: [...characters.values()].map(({ classicSupportable: _support, disputed: _disputed, ...character }) => character),
+    characters: [...characters.values()].map(({ classicSupportable: _support, disputed: _disputed, labelRef: _labelRef, ...character }) => character),
     warnings,
   };
+}
+
+function censusLabel(raw: Record<string, unknown>): string | null {
+  const value = "label" in raw ? raw.label : raw.same_name_label;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function censusLabelRef(raw: Record<string, unknown>): string | null {
+  if (typeof raw.label_ref !== "string") return null;
+  const trimmed = raw.label_ref.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function ensureDivine(characters: Map<string, CharacterDraft>) {
@@ -445,6 +498,7 @@ function blankCharacter(id: string, name: string, testament: "Old" | "New"): Cha
     gender: null,
     classicSupportable: false,
     disputed: false,
+    labelRef: null,
   };
 }
 
@@ -614,7 +668,7 @@ function readQuote(
   const character = characters.get(speakerId);
   if (!character) problems.push(`${id} speaker ${speakerId} is not on the guess list`);
   else if (character.name !== speakerName) problems.push(`${id} speaker_name does not match the census`);
-  if (!kjv || !text || !scriptureOk(text, kjv, ref)) problems.push(`${id} scripture text is not an exact substring of the canonical KJV`);
+  noteScripture(id, text, kjv, ref, "substring", problems);
   if (kjv && text) rejectTitle(text, kjv, id, problems);
   if (raw.psalm_title) {
     if (raw.title_stripped !== true) problems.push(`${id} psalm title must be stripped`);
@@ -713,7 +767,7 @@ function readVerse(
   const testament = typeof raw.testament === "string" ? canonicalTestament(raw.testament) : undefined;
   if (book && testament && testament !== book.testament) problems.push(`${id} testament does not match the book`);
   if (book && raw.section !== book.section) problems.push(`${id} section does not match the book`);
-  if (!kjv || !text || !scriptureOk(text, kjv, ref)) problems.push(`${id} scripture text is not an exact substring of the canonical KJV`);
+  noteScripture(id, text, kjv, ref, "exact", problems);
   if (kjv && text) rejectTitle(text, kjv, id, problems);
   checkWords(id, text, raw.word_count, problems);
   const flags = isObject(raw.flags) ? raw.flags : undefined;
@@ -767,7 +821,10 @@ function readShakespeare(
     if (!text || !attribution) problems.push(`${id} round ${index + 1} needs text and attribution`);
     checkWords(`${id} round ${index + 1}`, text, item.word_count, problems);
     if (source === "scripture") {
-      if (!kjv || !scriptureOk(text, kjv, attribution)) {
+      const check = scriptureAgainstRef(text, kjv, attribution, "substring");
+      if (check === "unknown_ref") {
+        problems.push(`${id} round ${index + 1} ref is unknown or a verse in the range is missing`);
+      } else if (check === "mismatch") {
         problems.push(`${id} round ${index + 1} scripture text is not an exact substring of the canonical KJV`);
       }
     }
@@ -775,12 +832,8 @@ function readShakespeare(
       if (!shakespeare || !shakespeare.includes(text)) {
         problems.push(`${id} round ${index + 1} is not an exact substring of Gutenberg #100`);
       }
-      if (item.lines !== undefined) {
-        if (!Array.isArray(item.lines) || item.lines.some((line) => typeof line !== "string")) {
-          problems.push(`${id} round ${index + 1} lines must be strings`);
-        } else if ((item.lines as string[]).join("\n") !== text) {
-          problems.push(`${id} round ${index + 1} lines must join with newlines to equal the text`);
-        }
+      if (item.lines !== undefined && (typeof item.lines !== "number" || !Number.isInteger(item.lines) || item.lines < 0)) {
+        problems.push(`${id} round ${index + 1} lines must be a line count`);
       }
     }
     if (item.round !== index + 1) problems.push(`${id} round numbers must be 1, 2, 3 in order`);
@@ -791,9 +844,9 @@ function readShakespeare(
   if (rounds.length === 3 && (scriptureCount === 0 || bardCount === 0)) {
     problems.push(`${id} must include at least one scripture round and one Shakespeare round`);
   }
-  const split = typeof raw.split === "string" ? raw.split.match(/^(\d+)-(\d+)$/) : null;
-  if (!split) problems.push(`${id} split must look like 2-1`);
-  else if (Number(split[1]) !== scriptureCount || Number(split[2]) !== bardCount) {
+  const split = parseSplit(raw.split);
+  if (!split) problems.push(`${id} split must look like "2 Scripture, 1 Shakespeare"`);
+  else if (split.scripture !== scriptureCount || split.shakespeare !== bardCount) {
     problems.push(`${id} split does not match the rounds`);
   }
   if (rounds.length !== 3) return undefined;

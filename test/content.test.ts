@@ -12,7 +12,7 @@ import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, encryptParts, mergeContentParts, m
 import { validateContent, type ModeFile } from "../src/content/validate.ts";
 import { ContentError } from "../src/errors.ts";
 import { sql } from "../src/db.ts";
-import { buildCorpus } from "./corpus.ts";
+import { buildCorpus, VERSE, VERSE_TWO } from "./corpus.ts";
 import { useDatabase } from "./harness.ts";
 
 useDatabase();
@@ -49,6 +49,46 @@ describe("content validation", () => {
     expectFail({ scheduleSeed: true }, /daily schedule/);
     expectFail({ disputedClassic: true }, /not classic-supportable/);
     expectFail({ unlabeledTwins: true }, /same-name label/);
+  });
+
+  it("accepts a scripture-or-shakespeare display split and a line count", () => {
+    const { today, files } = buildCorpus();
+    const shakespeare = files.find((file) => file.mode === "shakespeare");
+    const puzzle = (shakespeare?.puzzles as Array<Record<string, unknown>>).find((item) => item.practice_seed !== true);
+    if (!puzzle) throw new Error("fixture is missing a scripture-or-shakespeare puzzle");
+    puzzle.split = "2 Scripture, 1 Shakespeare";
+    const result = validateContent(files, { today, minDays: 30 });
+    assert.equal(result.puzzles.some((item) => item.id === puzzle.id), true);
+    puzzle.split = "1 Scripture, 2 Shakespeare";
+    assert.throws(
+      () => validateContent(files, { today, minDays: 30 }),
+      (error) => error instanceof ContentError && /split does not match the rounds/.test(error.message),
+    );
+  });
+
+  it("checks quote and verse text against the referenced verse range", () => {
+    const { today, files } = buildCorpus();
+    const quote = files.find((file) => file.mode === "quote");
+    const quotePuzzle = (quote?.puzzles as Array<Record<string, unknown>>)[0];
+    quotePuzzle.ref = "Exodus 1:1";
+    assert.throws(
+      () => validateContent(files, { today, minDays: 0 }),
+      (error) => error instanceof ContentError && /not an exact substring of the canonical KJV/.test(error.message),
+    );
+    const again = buildCorpus();
+    const verse = again.files.find((file) => file.mode === "verse");
+    const versePuzzle = (verse?.puzzles as Array<Record<string, unknown>>)[0];
+    versePuzzle.ref = "Genesis 1:1-2";
+    versePuzzle.text = `${VERSE} ${VERSE_TWO}`;
+    versePuzzle.word_count = `${VERSE} ${VERSE_TWO}`.trim().split(/\s+/).filter(Boolean).length;
+    const joined = validateContent(again.files, { today: again.today, minDays: 0 });
+    assert.equal(joined.puzzles.some((item) => item.id === versePuzzle.id), true);
+    versePuzzle.text = `${VERSE}\n${VERSE_TWO}`;
+    versePuzzle.word_count = `${VERSE}\n${VERSE_TWO}`.trim().split(/\s+/).filter(Boolean).length;
+    assert.throws(
+      () => validateContent(again.files, { today: again.today, minDays: 0 }),
+      (error) => error instanceof ContentError && /does not equal the referenced verses/.test(error.message),
+    );
   });
 });
 
@@ -143,6 +183,40 @@ describe("age round trip", () => {
     }
   });
 });
+
+it("prints validate:plain codes without passage text", async () => {
+  const valid = await mkdtemp(path.join(tmpdir(), "bibdle-plain-"));
+  await writePlainTree(valid, buildCorpus().files);
+  const ok = spawnSync(process.execPath, ["--import", "tsx", "scripts/validate-plain.ts", valid], { encoding: "utf8" });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout.includes(VERSE), false);
+
+  const broken = buildCorpus({ unlabeledTwins: true, ahead: 40 });
+  const badDir = await mkdtemp(path.join(tmpdir(), "bibdle-plain-bad-"));
+  await writePlainTree(badDir, broken.files);
+  const failed = spawnSync(process.execPath, ["--import", "tsx", "scripts/validate-plain.ts", badDir], { encoding: "utf8" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /shared_label \d+ ada-elder ada-younger/);
+  assert.equal(failed.stdout.includes("Ada"), false);
+  assert.equal(failed.stdout.includes(VERSE), false);
+});
+
+async function writePlainTree(dir: string, files: ModeFile[]): Promise<void> {
+  const parts = partsFromModeFiles(files);
+  await mkdir(path.join(dir, "puzzles", "m1"), { recursive: true });
+  await writeFile(path.join(dir, "census.json"), JSON.stringify(parts.census));
+  await writeFile(path.join(dir, "kjv.json"), JSON.stringify(parts.kjv));
+  await writeFile(path.join(dir, "pg100.txt"), parts.shakespeare);
+  const named: Array<[string, unknown]> = [
+    ["classic.json", parts.classic],
+    ["quote.json", parts.quote],
+    ["emoji.json", parts.emoji],
+    ["verse.json", parts.verse],
+    ["sss.json", parts.scriptureOrShakespeare],
+    ["schedule.json", parts.schedule],
+  ];
+  for (const [name, value] of named) await writeFile(path.join(dir, "puzzles", "m1", name), JSON.stringify(value));
+}
 
 async function agePaths(dir: string): Promise<string[]> {
   const found: string[] = [];

@@ -1,7 +1,8 @@
 import { contentDirectory, importDirectory, listCiphertext, missingRelation } from "../src/content/import.ts";
+import { formatContentReport } from "../src/content/report.ts";
 import { closePool, redactSecrets } from "../src/db.ts";
 import { env } from "../src/env.ts";
-import { DbTlsRequiredError } from "../src/errors.ts";
+import { ContentError, DbTlsRequiredError } from "../src/errors.ts";
 
 const build = process.argv.includes("--build");
 const dir = contentDirectory();
@@ -33,7 +34,8 @@ try {
   } else if (build && missingRelation(error)) {
     console.warn("Schema is not ready yet. Import will run on the first request after migrations.");
   } else {
-    console.error(redactSecrets(error instanceof Error ? error.message : "import failed"));
+    if (error instanceof ContentError) console.error(formatContentReport(error.problems));
+    else console.error(redactSecrets(error instanceof Error ? error.message : "import failed"));
     code = 1;
   }
 } finally {
