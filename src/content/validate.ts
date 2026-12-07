@@ -329,6 +329,11 @@ export function validateContent(files: ModeFile[], options: { today: string; min
     const scheduleRows = scheduleByMode.get(mode) ?? [];
     const items: ScheduleItem[] = [];
     for (const raw of scheduleRows) items.push(...readSchedule(mode, raw, problems));
+    const seenDates = new Set<string>();
+    for (const item of items) {
+      if (seenDates.has(item.day)) problems.push(`Duplicate schedule date ${item.day} for ${mode}`);
+      seenDates.add(item.day);
+    }
     scheduled.set(mode, items);
   }
 

@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { chunks, sql, tx, withImportLock, type Sql } from "../db.ts";
 import { env } from "../env.ts";
-import { CONTENT_CIPHERTEXT, decryptParts, modeFilesFromParts } from "./layout.ts";
+import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, decryptGameParts, decryptParts, mergeContentParts, modeFilesFromParts, type ContentParts } from "./layout.ts";
 import type { ImportedCharacter, ImportedPuzzle, ModeFile, ValidatedContent } from "./validate.ts";
 import { validateContent } from "./validate.ts";
 import { laDateString } from "../time.ts";
@@ -37,6 +37,35 @@ export async function ciphertextHash(dir: string, files: string[]): Promise<stri
   for (const file of files) {
     hash.update(file);
     hash.update(await readFile(path.join(dir, file)));
+  }
+  return hash.digest("hex");
+}
+
+/** Root batch first, then content/<name>/ directories that hold a full game batch. */
+export async function contentBatches(root: string): Promise<string[]> {
+  let entries: { name: string; isDirectory: () => boolean }[] = [];
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return [root];
+  }
+  const extras: string[] = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(root, entry.name);
+    const present = new Set(await listCiphertext(dir));
+    if (GAME_CIPHERTEXT.every((name) => present.has(name))) extras.push(dir);
+  }
+  return [root, ...extras];
+}
+
+export async function contentTreeHash(root: string): Promise<string> {
+  const hash = createHash("sha256");
+  for (const batch of await contentBatches(root)) {
+    for (const name of await listCiphertext(batch)) {
+      hash.update(path.relative(root, path.join(batch, name)).split(path.sep).join("/"));
+      hash.update(await readFile(path.join(batch, name)));
+    }
   }
   return hash.digest("hex");
 }
@@ -146,11 +175,31 @@ export async function decryptDirectory(dir: string, identity: string): Promise<M
   return modeFilesFromParts(await decryptParts(files, identity));
 }
 
+async function readCiphertext(dir: string, names: readonly string[]): Promise<Map<string, Uint8Array>> {
+  const files = new Map<string, Uint8Array>();
+  for (const name of names) files.set(name, new Uint8Array(await readFile(path.join(dir, name))));
+  return files;
+}
+
 export async function importDirectory(dir: string, options?: { hash?: string }): Promise<string[]> {
   const identity = env("BIBDLE_PUZZLE_KEY");
   if (!identity) throw new Error("Missing environment variable BIBDLE_PUZZLE_KEY");
-  const files = await decryptDirectory(dir, identity);
-  return importPlaintext(files, { hash: options?.hash });
+  const batches = await contentBatches(dir);
+  const parts: ContentParts[] = [];
+  for (const [index, batch] of batches.entries()) {
+    if (index === 0) {
+      const present = new Set(await listCiphertext(batch));
+      const missing = CONTENT_CIPHERTEXT.filter((name) => !present.has(name));
+      if (missing.length > 0) throw new Error(`Missing ciphertext: ${missing.join(", ")}`);
+      parts.push(await decryptParts(await readCiphertext(batch, CONTENT_CIPHERTEXT), identity));
+    } else {
+      const present = new Set(await listCiphertext(batch));
+      const missing = GAME_CIPHERTEXT.filter((name) => !present.has(name));
+      if (missing.length > 0) throw new Error(`Missing ciphertext: ${missing.join(", ")}`);
+      parts.push(await decryptGameParts(await readCiphertext(batch, GAME_CIPHERTEXT), identity));
+    }
+  }
+  return importPlaintext(modeFilesFromParts(mergeContentParts(parts)), { hash: options?.hash });
 }
 
 let memoryHash: string | undefined;
@@ -169,7 +218,7 @@ export async function ensureImported(): Promise<void> {
     return;
   }
   if (files.length === 0) return;
-  const hash = await ciphertextHash(dir, files);
+  const hash = await contentTreeHash(dir);
   if (memoryHash === hash) return;
   await withImportLock(async () => {
     if (memoryHash === hash) return;

@@ -4,14 +4,19 @@ import { extractIdentity } from "./age.ts";
 import type { ModeFile } from "./validate.ts";
 import { parseMode, type Mode } from "../modes.ts";
 
-/** Ciphertext committed in content/. Each file is gzip, then age. */
-export const CONTENT_CIPHERTEXT = [
+/** Game ciphertext. Later batches such as content/m2 carry these files and no shared corpus. */
+export const GAME_CIPHERTEXT = [
   "classic.json.gz.age",
   "quote.json.gz.age",
   "emoji.json.gz.age",
   "verse.json.gz.age",
   "scripture-or-shakespeare.json.gz.age",
   "schedule.json.gz.age",
+] as const;
+
+/** Ciphertext committed in content/. Each file is gzip, then age. */
+export const CONTENT_CIPHERTEXT = [
+  ...GAME_CIPHERTEXT,
   "census.json.gz.age",
   "kjv.json.gz.age",
   "pg100.txt.gz.age",
@@ -164,6 +169,61 @@ export function modeFilesFromParts(parts: ContentParts): ModeFile[] {
       ...(mode === "shakespeare" ? { shakespeare: parts.shakespeare } : {}),
     };
   });
+}
+
+function scheduleRows(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  const record = asRecord(value);
+  return record && Array.isArray(record.schedule) ? record.schedule : [];
+}
+
+function practiceSeedMap(value: unknown): Record<string, string[]> {
+  const record = asRecord(value);
+  const seeds = record ? asRecord(record.practice_seed) : undefined;
+  if (!seeds) return {};
+  const out: Record<string, string[]> = {};
+  for (const [key, ids] of Object.entries(seeds)) {
+    if (Array.isArray(ids)) out[key] = ids.filter((id): id is string => typeof id === "string");
+  }
+  return out;
+}
+
+/** Concatenate puzzles and schedule rows. Shared census, KJV, and Shakespeare stay with the first batch that has them. */
+export function mergeContentParts(batches: ContentParts[]): ContentParts {
+  if (batches.length === 0) throw new Error("No content batches");
+  const practiceSeed: Record<string, string[]> = {};
+  for (const batch of batches) {
+    for (const [slug, ids] of Object.entries(practiceSeedMap(batch.schedule))) {
+      practiceSeed[slug] = [...new Set([...(practiceSeed[slug] ?? []), ...ids])];
+    }
+  }
+  return {
+    classic: batches.flatMap((batch) => puzzleArray(batch.classic)),
+    quote: batches.flatMap((batch) => puzzleArray(batch.quote)),
+    emoji: batches.flatMap((batch) => puzzleArray(batch.emoji)),
+    verse: batches.flatMap((batch) => puzzleArray(batch.verse)),
+    scriptureOrShakespeare: batches.flatMap((batch) => puzzleArray(batch.scriptureOrShakespeare)),
+    schedule: { schedule: batches.flatMap((batch) => scheduleRows(batch.schedule)), practice_seed: practiceSeed },
+    census: batches.find((batch) => censusArray(batch.census).length > 0)?.census ?? [],
+    kjv: batches.find((batch) => batch.kjv !== undefined && batch.kjv !== null)?.kjv,
+    shakespeare: batches.find((batch) => batch.shakespeare.length > 0)?.shakespeare ?? "",
+  };
+}
+
+export async function decryptGameParts(files: Map<string, Uint8Array>, identity: string): Promise<ContentParts> {
+  const openJson = async (name: string) =>
+    JSON.parse(Buffer.from(await decryptGzipped(files.get(name) as Uint8Array, identity)).toString("utf8")) as unknown;
+  return {
+    classic: await openJson("classic.json.gz.age"),
+    quote: await openJson("quote.json.gz.age"),
+    emoji: await openJson("emoji.json.gz.age"),
+    verse: await openJson("verse.json.gz.age"),
+    scriptureOrShakespeare: await openJson("scripture-or-shakespeare.json.gz.age"),
+    schedule: await openJson("schedule.json.gz.age"),
+    census: [],
+    kjv: undefined,
+    shakespeare: "",
+  };
 }
 
 export async function decryptParts(
