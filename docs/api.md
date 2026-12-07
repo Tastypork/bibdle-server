@@ -1,8 +1,8 @@
-# Bibdle API contract v0.2
+# Bibdle API contract v0.3
 
 The Activity and the web practice app call this API on the same origin. bibdle-web proxies `/api/*` to bibdle-server. Responses are JSON unless a route says otherwise.
 
-Points are never returned. Answers, references, and the first-letter hint are returned only when the rules allow: the hint after the fourth wrong Classic guess, and `reveal` only once that game is finished. `portrait_url` is not part of this version.
+Points are never returned. Answers, references, and the first-letter hint are returned only when the rules allow: the hint after the fourth wrong Classic guess, and `reveal` only once that game is finished. `portrait_url` is inside that reveal, and only when the finished answer has a portrait.
 
 ## Errors
 
@@ -16,7 +16,8 @@ Points are never returned. Answers, references, and the first-letter hint are re
 | `game_finished` | The game is already over. |
 | `bad_index` | The guess index is not the next free slot, or it repeats a slot with a different guess. |
 | `invalid_guess` | The guess is not a guess-list id, was already used, or the body is malformed. |
-| `not_found` | Unknown game, missing puzzle, or unknown guess-list hash. |
+| `not_finished` | A portrait was requested before that game was solved or out of guesses. |
+| `not_found` | Unknown game, missing puzzle, unknown guess-list hash, or a finished game with no portrait. |
 | `rate_limited` | Too many guesses in a short window. |
 | `db_not_configured` | `DATABASE_URL` is unset. Database routes return 503. `/api/health` still returns 200. An unsigned `POST /api/interactions` is still 401. |
 | `db_tls_required` | `DATABASE_URL` points at a remote host without verified TLS (`sslmode` missing, `disable`, `no-verify`, or unknown). Database routes return 503. `/api/health` still returns 200 with `db_ok: false`. |
@@ -117,7 +118,7 @@ Scripture or Shakespeare: `{ "type": "scripture-or-shakespeare", "correct": true
 
 ## Reveal
 
-`reveal` is present only when the game is finished. It never includes `portrait_url`.
+`reveal` is present only when the game is finished. `portrait_url` is set only then, and only for a Classic, Quote, or Emoji answer that has a portrait. Otherwise the field is left out. Before the game is finished, no portrait field appears anywhere in the JSON.
 
 ```json
 {
@@ -126,11 +127,18 @@ Scripture or Shakespeare: `{ "type": "scripture-or-shakespeare", "correct": true
   "description": "A one-line description.",
   "character_id": "zedek-1",
   "emoji": [{ "emoji": "🌲", "meaning": "a tree" }],
-  "rounds": [{ "text": "...", "source": "scripture", "attribution": "Genesis 1:1", "correct": true }]
+  "rounds": [{ "text": "...", "source": "scripture", "attribution": "Genesis 1:1", "correct": true }],
+  "portrait_url": "/api/game/classic/portrait"
 }
 ```
 
-`answer` is the character, the book, or the round sources. `reference` is the KJV reference, the event reference, or the round attributions. `description` and `character_id` are set for character reveals. `emoji` is set for Emoji. `rounds` is set for Scripture or Shakespeare. Omitted fields are left out.
+`answer` is the character, the book, or the round sources. `reference` is the KJV reference, the event reference, or the round attributions. `description` and `character_id` are set for character reveals. `emoji` is set for Emoji. `rounds` is set for Scripture or Shakespeare. `portrait_url` is `/api/game/<game>/portrait` for a daily game. For practice it is `/api/practice/<game>/portrait?practice_id=<grant>`. The grant is not the `practice_id` from `/next`. Omitted fields are left out.
+
+## Portraits
+
+`GET /api/game/:game/portrait` needs the same session as the other daily game routes. `GET /api/practice/:game/portrait?practice_id=<grant>` does not. The server checks that this player's daily game, or the practice grant, is finished (solved or out of guesses) before it reads the image.
+
+The image response is `Content-Type: image/webp` and `Cache-Control: private, no-store`. An unfinished game is 403 `not_finished` with the usual JSON error and no image bytes. A finished game with no portrait is 404 `not_found`, also with no image bytes. Verse and Scripture or Shakespeare have no portrait. There is no public blob URL.
 
 ## Streak
 
@@ -190,7 +198,7 @@ No auth and nothing is stored.
 
 The puzzle's daily date is strictly before today's Los Angeles date, or the puzzle is a `practice_seed`. Today's, future, and unscheduled puzzles are never served.
 
-`POST /api/practice/:game/guess` with `{ "practice_id", "entries", "guess" }` replays every entry, then applies `guess`. The response includes `entries`, `hints_unlocked`, `status`, `prompt`, `box` (`null` until the end), `max_guesses`, and `reveal` only when the practice game has ended.
+`POST /api/practice/:game/guess` with `{ "practice_id", "entries", "guess" }` replays every entry, then applies `guess`. The response includes `entries`, `hints_unlocked`, `status`, `prompt`, `box` (`null` until the end), `max_guesses`, and `reveal` only when the practice game has ended. That reveal includes `portrait_url` when the answer has a portrait. Use that URL as given. The `practice_id` from `/next` is not accepted by the portrait route.
 
 ## Share
 

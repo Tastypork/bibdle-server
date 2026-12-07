@@ -13,6 +13,7 @@ import { apiError, json } from "../http.ts";
 import { leaderboard, scoreboard } from "../game/boards.ts";
 import { practiceGuess, nextPractice } from "../game/practice.ts";
 import { dayState, getGame, submitGuess } from "../game/service.ts";
+import { dailyPortrait, practicePortrait } from "../portraits.ts";
 import { isPng, shareCard } from "../game/share.ts";
 import { healthReport } from "../health.ts";
 import { parseMode, type Mode } from "../modes.ts";
@@ -57,10 +58,16 @@ async function route(request: Request, context: RequestContext): Promise<Respons
 
   const guessList = match(path, "/api/guess-list/:hash");
   if (guessList && request.method === "GET") return guessFile(guessList.hash);
+  const practiceImage = match(path, "/api/practice/:game/portrait");
+  if (practiceImage && request.method === "GET") {
+    return practicePortrait(modeOr404(practiceImage.game), url.searchParams.get("practice_id") ?? "");
+  }
   const practiceNext = match(path, "/api/practice/:game/next");
   if (practiceNext && request.method === "POST") return postPracticeNext(request, practiceNext.game);
   const practiceTurn = match(path, "/api/practice/:game/guess");
   if (practiceTurn && request.method === "POST") return postPracticeGuess(request, practiceTurn.game);
+  const gameImage = match(path, "/api/game/:game/portrait");
+  if (gameImage && request.method === "GET") return getGamePortrait(request, gameImage.game);
   const guess = match(path, "/api/game/:game/guess");
   if (guess && request.method === "POST") return postGuess(request, guess.game);
   const game = match(path, "/api/game/:game");
@@ -75,8 +82,10 @@ async function route(request: Request, context: RequestContext): Promise<Respons
     path === "/api/scoreboard" ||
     path === "/api/leaderboard" ||
     guessList ||
+    practiceImage ||
     practiceNext ||
     practiceTurn ||
+    gameImage ||
     guess ||
     game
   ) {
@@ -197,6 +206,12 @@ async function postHelp(request: Request): Promise<Response> {
   const { player } = await requirePlayer(request);
   const helpSeenAt = await markHelpSeen(player.id, new Date());
   return json({ help_seen_at: helpSeenAt });
+}
+
+async function getGamePortrait(request: Request, game: string): Promise<Response> {
+  const mode = modeOr404(game);
+  const { player } = await requirePlayer(request);
+  return dailyPortrait(player.id, mode);
 }
 
 async function getOneGame(request: Request, url: URL, game: string): Promise<Response> {

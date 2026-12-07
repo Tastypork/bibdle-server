@@ -3,6 +3,7 @@ import { isUniqueViolation, sql, tx, type Sql } from "../db.ts";
 import { maxGuesses, publicMode, MODE_ORDER, type Mode } from "../modes.ts";
 import { laDateString, nextLaMidnightUtc } from "../time.ts";
 import { applyGuess, presentGame } from "./engine.ts";
+import { withPortrait } from "../portraits.ts";
 import { scoreGame } from "./scoring.ts";
 import { dailyStreak, gameStreak, perfectStreak, solveStreak, type FinishedDay, type PuzzleDay } from "./streaks.ts";
 import type { Entry, Feedback, GameView, PuzzlePayload, StreakView, TraitCharacter } from "./types.ts";
@@ -85,15 +86,16 @@ async function streakFor(db: Sql, playerId: string, mode: Mode, today: string): 
 }
 
 async function viewFor(db: Sql, game: GameRow, entries: Entry[], today: string, playerId: string): Promise<GameView> {
+  const payload = asPayload(game.snapshot);
   const view = presentGame({
     mode: game.mode,
-    payload: asPayload(game.snapshot),
+    payload,
     entries,
     puzzleNumber: game.puzzle_number,
     closedByReset: game.closed_by_reset,
   });
   if (view.status === "finished") view.streak = await streakFor(db, playerId, game.mode, today);
-  return view;
+  return withPortrait(view, { mode: game.mode, payload });
 }
 
 export async function dayState(playerId: string, now = new Date()) {

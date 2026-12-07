@@ -18,7 +18,15 @@ export type PracticeClaims = {
   exp: number;
 };
 
-type Claims = SessionClaims | PracticeClaims;
+/** Minted only after the server has scored that practice puzzle as finished. */
+export type PortraitClaims = {
+  typ: "portrait";
+  mode: string;
+  puzzleId: string;
+  exp: number;
+};
+
+type Claims = SessionClaims | PracticeClaims | PortraitClaims;
 
 function secret(): string {
   const value = env("BIBDLE_SESSION_SECRET");
@@ -76,4 +84,9 @@ export function newSession(input: {
 export function practiceToken(mode: string, puzzleId: string): string {
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24;
   return issueToken({ typ: "practice", mode, puzzleId, exp });
+}
+
+export function portraitToken(mode: string, puzzleId: string): string {
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24;
+  return issueToken({ typ: "portrait", mode, puzzleId, exp });
 }
