@@ -71,6 +71,33 @@ export async function contentTreeHash(root: string): Promise<string> {
   return hash.digest("hex");
 }
 
+async function ageNames(dir: string): Promise<string[]> {
+  let names: string[] = [];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  return names.filter((name) => name.endsWith(".age")).sort();
+}
+
+/**
+ * SHA-256 of each ciphertext file the deploy reads, keyed by the repo-relative
+ * path. The digest is of the file bytes only, never of decrypted plaintext.
+ */
+export async function contentFileDigests(root = contentDirectory()): Promise<Record<string, string>> {
+  const digests: Record<string, string> = {};
+  for (const batch of await contentBatches(root)) {
+    const relativeBatch = path.relative(root, batch).split(path.sep).join("/");
+    const prefix = relativeBatch && relativeBatch !== "." ? `content/${relativeBatch}` : "content";
+    for (const name of await ageNames(batch)) {
+      const bytes = await readFile(path.join(batch, name));
+      digests[`${prefix}/${name}`] = createHash("sha256").update(bytes).digest("hex");
+    }
+  }
+  return digests;
+}
+
 async function insertCharacters(db: Sql, characters: ImportedCharacter[]): Promise<void> {
   for (const chunk of chunks(characters, 100)) {
     const params: unknown[] = [];

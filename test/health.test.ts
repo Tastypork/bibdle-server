@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { afterEach, describe, it } from "node:test";
 import { closePool, sql } from "../src/db.ts";
+import { contentDirectory, contentFileDigests, contentTreeHash } from "../src/content/import.ts";
 import { HEALTH_ENV_NAMES } from "../src/health.ts";
 import { loadCorpus } from "./corpus.ts";
 import { api, useDatabase } from "./harness.ts";
@@ -59,6 +62,7 @@ describe("GET /api/health", () => {
     }
     assert.equal(response.text.includes(databaseUrl), false);
     assert.equal(response.text.includes("bibdle:bibdle"), false);
+    assert.deepEqual(Object.keys(body).sort(), ["content_files", "content_import", "content_imported", "db_ok", "env"]);
 
     delete process.env.DISCORD_TEST_GUILD_ID;
     const missing = await api("GET", "/api/health");
@@ -92,6 +96,7 @@ describe("GET /api/health", () => {
       assert.equal(envFlags.DATABASE_URL, false);
       assert.equal(health.json?.db_ok, false);
       assert.equal(health.json?.content_imported, null);
+      assert.equal(health.json?.content_import, null);
       const day = await api("GET", "/api/day");
       assert.equal(day.status, 503);
       assert.equal((day.json?.error as { code: string }).code, "db_not_configured");
@@ -107,5 +112,38 @@ describe("GET /api/health", () => {
       else process.env.DATABASE_URL = saved;
       await closePool();
     }
+  });
+
+  it("reports the latest content import and ciphertext file hashes only", async () => {
+    const hash = await contentTreeHash(contentDirectory());
+    const files = await contentFileDigests();
+    const importedAt = "2026-12-07T23:00:00.000Z";
+    await sql().all(`INSERT INTO content_imports (content_hash, imported_at) VALUES ($1, $2)`, [hash, importedAt]);
+    const response = await api("GET", "/api/health");
+    assert.equal(response.status, 200);
+    const body = response.json as {
+      content_import: { content_hash: string; imported_at: string } | null;
+      content_files: Record<string, string>;
+    };
+    assert.deepEqual(Object.keys(response.json ?? {}).sort(), ["content_files", "content_import", "content_imported", "db_ok", "env"]);
+    assert.equal(body.content_import?.content_hash, hash);
+    assert.equal(body.content_import?.imported_at, importedAt);
+    assert.equal(Object.keys(body.content_import ?? {}).sort().join(","), "content_hash,imported_at");
+    for (const rel of ["content/quote.json.gz.age", "content/m2/quote.json.gz.age"] as const) {
+      const digest = createHash("sha256").update(await readFile(rel)).digest("hex");
+      assert.equal(body.content_files[rel], digest);
+      assert.equal(body.content_files[rel], files[rel]);
+      assert.match(digest, /^[0-9a-f]{64}$/);
+    }
+    for (const [rel, digest] of Object.entries(body.content_files)) {
+      assert.match(rel, /^content\/.+\.age$/);
+      assert.equal(digest, files[rel]);
+      assert.match(digest, /^[0-9a-f]{64}$/);
+    }
+    const text = response.text;
+    assert.equal(text.includes("AGE-SECRET"), false);
+    assert.equal(text.includes("postgres://"), false);
+    assert.equal(text.includes("portrait_url"), false);
+    assert.equal(text.includes("\"points\""), false);
   });
 });
