@@ -7,6 +7,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { practiceToken, readToken } from "../src/auth/tokens.ts";
+import { sql } from "../src/db.ts";
+import { addDays } from "../src/time.ts";
 import { decryptAge, encryptAge, generateAgeIdentity } from "../src/content/age.ts";
 import { handleRequest } from "../src/api/router.ts";
 import {
@@ -221,6 +223,36 @@ describe("reveal portraits", () => {
     const still = await fetchBytes(`/api/practice/classic/portrait?practice_id=${encodeURIComponent(practiceId)}`);
     assert.equal(still.status, 403);
     assertNoImage(still.bytes);
+  });
+
+  it("unfinished portrait route is identical for portrait and non-portrait answers", async () => {
+    const { today } = await loadCorpus();
+    await seed("seedra-1");
+    await seed(ANSWER_ID);
+    const yesterday = addDays(today, -1);
+    const withPortrait = await fetchBytes(
+      `/api/practice/classic/portrait?practice_id=${encodeURIComponent(practiceToken("classic", "seed-classic"))}`,
+    );
+    const withoutPortrait = await fetchBytes(
+      `/api/practice/classic/portrait?practice_id=${encodeURIComponent(practiceToken("classic", `classic-${yesterday}`))}`,
+    );
+    assert.equal(withPortrait.status, 403);
+    assert.equal(withoutPortrait.status, withPortrait.status);
+    assert.equal(header(withoutPortrait, "content-type"), header(withPortrait, "content-type"));
+    assert.equal(Buffer.compare(withoutPortrait.bytes, withPortrait.bytes), 0);
+
+    const { token } = await signIn();
+    const dailyWithPortrait = await fetchBytes("/api/game/classic/portrait", token);
+    await sql().all(
+      `UPDATE puzzles SET payload = jsonb_set(payload, '{characterId}', to_jsonb($2::text))
+       WHERE mode = 'classic' AND day = $1::date`,
+      [today, "nilo-1"],
+    );
+    const dailyWithoutPortrait = await fetchBytes("/api/game/classic/portrait", token);
+    assert.equal(dailyWithPortrait.status, 403);
+    assert.equal(dailyWithoutPortrait.status, dailyWithPortrait.status);
+    assert.equal(header(dailyWithoutPortrait, "content-type"), header(dailyWithPortrait, "content-type"));
+    assert.equal(Buffer.compare(dailyWithoutPortrait.bytes, dailyWithPortrait.bytes), 0);
   });
 
   it("finished practice portrait route returns 200 image/webp with private no-store", async () => {
