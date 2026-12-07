@@ -1,0 +1,184 @@
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { chunks, sql, tx, withImportLock, type Sql } from "../db.ts";
+import { env } from "../env.ts";
+import { CONTENT_CIPHERTEXT, decryptParts, modeFilesFromParts } from "./layout.ts";
+import type { ImportedCharacter, ImportedPuzzle, ModeFile, ValidatedContent } from "./validate.ts";
+import { validateContent } from "./validate.ts";
+import { laDateString } from "../time.ts";
+
+export function contentDirectory(): string {
+  return env("BIBDLE_CONTENT_DIR") ?? path.resolve("content");
+}
+
+export function scheduleMinDays(): number {
+  const raw = env("BIBDLE_SCHEDULE_MIN_DAYS");
+  if (raw === undefined) return 0;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error("BIBDLE_SCHEDULE_MIN_DAYS must be a non-negative integer");
+  }
+  return value;
+}
+
+export async function listCiphertext(dir: string): Promise<string[]> {
+  let names: string[] = [];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  return names.filter((name) => name.endsWith(".gz.age")).sort();
+}
+
+export async function ciphertextHash(dir: string, files: string[]): Promise<string> {
+  const hash = createHash("sha256");
+  for (const file of files) {
+    hash.update(file);
+    hash.update(await readFile(path.join(dir, file)));
+  }
+  return hash.digest("hex");
+}
+
+async function insertCharacters(db: Sql, characters: ImportedCharacter[]): Promise<void> {
+  for (const chunk of chunks(characters, 100)) {
+    const params: unknown[] = [];
+    const values = chunk.map((character, index) => {
+      const base = index * 10;
+      params.push(
+        character.id,
+        character.name,
+        JSON.stringify(character.aliases),
+        character.sameNameLabel,
+        character.testament,
+        character.firstBook,
+        character.roles ? JSON.stringify(character.roles) : null,
+        character.tribe,
+        character.era,
+        character.gender,
+      );
+      const slots = Array.from({ length: 10 }, (_, slot) => `$${base + slot + 1}`);
+      slots[2] += "::jsonb";
+      slots[6] += "::jsonb";
+      return `(${slots.join(", ")})`;
+    });
+    await db.all(
+      `INSERT INTO characters (
+         id, name, aliases, same_name_label, testament, first_book, roles, tribe_or_nation, era, gender
+       ) VALUES ${values.join(", ")}
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         aliases = EXCLUDED.aliases,
+         same_name_label = EXCLUDED.same_name_label,
+         testament = EXCLUDED.testament,
+         first_book = EXCLUDED.first_book,
+         roles = EXCLUDED.roles,
+         tribe_or_nation = EXCLUDED.tribe_or_nation,
+         era = EXCLUDED.era,
+         gender = EXCLUDED.gender`,
+      params,
+    );
+  }
+}
+
+async function insertPuzzles(db: Sql, puzzles: ImportedPuzzle[]): Promise<void> {
+  for (const chunk of chunks(puzzles, 100)) {
+    const params: unknown[] = [];
+    const values = chunk.map((puzzle, index) => {
+      const base = index * 7;
+      params.push(
+        puzzle.id,
+        puzzle.mode,
+        puzzle.day,
+        puzzle.practiceSeed,
+        puzzle.puzzleNumber,
+        puzzle.lockedAt,
+        JSON.stringify(puzzle.payload),
+      );
+      return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}::jsonb)`;
+    });
+    await db.all(
+      `INSERT INTO puzzles (id, mode, day, practice_seed, puzzle_number, locked_at, payload)
+       VALUES ${values.join(", ")}
+       ON CONFLICT (id) DO UPDATE SET
+         mode = EXCLUDED.mode,
+         day = EXCLUDED.day,
+         practice_seed = EXCLUDED.practice_seed,
+         puzzle_number = EXCLUDED.puzzle_number,
+         locked_at = EXCLUDED.locked_at,
+         payload = EXCLUDED.payload`,
+      params,
+    );
+  }
+}
+
+export async function upsertContent(content: ValidatedContent, hash?: string): Promise<void> {
+  const modes = [...new Set(content.puzzles.map((puzzle) => puzzle.mode))];
+  await tx(async (db) => {
+    await insertCharacters(db, content.characters);
+    if (modes.length > 0) {
+      await db.all(`UPDATE puzzles SET day = NULL WHERE mode = ANY($1::text[])`, [modes]);
+    }
+    await insertPuzzles(db, content.puzzles);
+    if (hash) {
+      await db.all(`INSERT INTO content_imports (content_hash) VALUES ($1) ON CONFLICT DO NOTHING`, [hash]);
+    }
+  });
+}
+
+export async function importPlaintext(files: ModeFile[], options?: { today?: string; minDays?: number; hash?: string }): Promise<string[]> {
+  const today = options?.today ?? laDateString(new Date());
+  const content = validateContent(files, { today, minDays: options?.minDays ?? scheduleMinDays() });
+  for (const warning of content.warnings) console.warn(warning);
+  await upsertContent(content, options?.hash);
+  return content.warnings;
+}
+
+export async function decryptDirectory(dir: string, identity: string): Promise<ModeFile[]> {
+  const present = new Set(await listCiphertext(dir));
+  const missing = CONTENT_CIPHERTEXT.filter((name) => !present.has(name));
+  if (missing.length > 0) throw new Error(`Missing ciphertext: ${missing.join(", ")}`);
+  const files = new Map<string, Uint8Array>();
+  for (const name of CONTENT_CIPHERTEXT) {
+    files.set(name, new Uint8Array(await readFile(path.join(dir, name))));
+  }
+  return modeFilesFromParts(await decryptParts(files, identity));
+}
+
+export async function importDirectory(dir: string, options?: { hash?: string }): Promise<string[]> {
+  const identity = env("BIBDLE_PUZZLE_KEY");
+  if (!identity) throw new Error("Missing environment variable BIBDLE_PUZZLE_KEY");
+  const files = await decryptDirectory(dir, identity);
+  return importPlaintext(files, { hash: options?.hash });
+}
+
+let memoryHash: string | undefined;
+let missingKeyLogged = false;
+
+/** Decrypt and upsert when this deploy's ciphertext is not in the database yet. */
+export async function ensureImported(): Promise<void> {
+  const dir = contentDirectory();
+  const files = await listCiphertext(dir);
+  const identity = env("BIBDLE_PUZZLE_KEY");
+  if (!identity) {
+    if (!missingKeyLogged) {
+      missingKeyLogged = true;
+      console.log("BIBDLE_PUZZLE_KEY is not set; skipping puzzle import. /api/health reports that variable as unset.");
+    }
+    return;
+  }
+  if (files.length === 0) return;
+  const hash = await ciphertextHash(dir, files);
+  if (memoryHash === hash) return;
+  await withImportLock(async () => {
+    if (memoryHash === hash) return;
+    const existing = await sql().one(`SELECT 1 AS ok FROM content_imports WHERE content_hash = $1`, [hash]);
+    if (!existing) await importDirectory(dir, { hash });
+    memoryHash = hash;
+  });
+}
+
+export function missingRelation(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "42P01";
+}

@@ -1,0 +1,18 @@
+Bibdle server
+=============
+
+The five daily games follow the Bibdle game-design document. That document
+credits the mechanics of Classic, Quote, Emoji, Verse, and Scripture or
+Shakespeare to proxim/bibdle:
+
+    https://github.com/proxim/bibdle
+
+This repository does not copy proxim/bibdle source files, and it does not
+include that project's visual assets. If a file ever contains code reused
+from proxim/bibdle, that file starts with this header:
+
+    Based on proxim/bibdle (https://github.com/proxim/bibdle)
+
+Reused or original, the server is KJV only. There is no NIV toggle and no
+AI character chat. Puzzle answers, the daily schedule, and Bible text are
+not committed in plaintext.
