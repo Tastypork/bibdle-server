@@ -239,9 +239,18 @@ describe("guess list", () => {
       { id: "a", name: "Ada", aliases: ["Adah"], sameNameLabel: "Ada, the elder", testament: "Old" },
       { id: "b", name: "Ada", aliases: ["Adah"], sameNameLabel: "Ada, the younger", testament: "New" },
     ]);
-    assert.equal(list.some((entry) => entry.id === "god"), true);
+    const labeled = list.find((entry) => entry.id === "a");
+    assert.equal(labeled?.same_name_label, "Ada, the elder");
+    assert.equal(labeled !== undefined && "label" in labeled, false);
+    const unlabeled = list.find((entry) => entry.id === "god");
+    assert.equal(unlabeled !== undefined && "same_name_label" in unlabeled, false);
+    assert.equal(unlabeled !== undefined && "label" in unlabeled, false);
     for (const entry of list) {
-      assert.deepEqual(Object.keys(entry).filter((key) => !["id", "name", "label", "aliases", "testament"].includes(key)), []);
+      assert.equal("label" in entry, false);
+      assert.deepEqual(
+        Object.keys(entry).filter((key) => !["id", "name", "same_name_label", "aliases", "testament"].includes(key)),
+        [],
+      );
     }
   });
 });

@@ -5,12 +5,12 @@ import { createHash } from "node:crypto";
 export type GuessCharacter = {
   id: string;
   name: string;
-  label?: string;
+  same_name_label?: string;
   aliases: string[];
   testament: string;
 };
 
-const ALLOWED = new Set(["id", "name", "label", "aliases", "testament"]);
+const ALLOWED = new Set(["id", "name", "same_name_label", "aliases", "testament"]);
 
 export function normalizeAlias(value: string): string {
   return value.toLowerCase().replace(/\./g, "").replace(/\s+/g, " ").trim();
@@ -66,16 +66,16 @@ export function sharedAliasProblems(entries: GuessCharacter[]): string[] {
   for (const ids of owners.values()) {
     if (ids.size < 2) continue;
     const members = [...ids].map((id) => byId.get(id)).filter((entry): entry is GuessCharacter => Boolean(entry));
-    const missing = members.filter((entry) => !entry.label);
+    const missing = members.filter((entry) => !entry.same_name_label);
     if (missing.length > 0) {
       problems.push(`Shared name needs a same-name label on ${missing.map((entry) => entry.id).join(", ")}`);
     }
     const byLabel = new Map<string, string[]>();
     for (const entry of members) {
-      if (!entry.label) continue;
-      const group = byLabel.get(entry.label) ?? [];
+      if (!entry.same_name_label) continue;
+      const group = byLabel.get(entry.same_name_label) ?? [];
       group.push(entry.id);
-      byLabel.set(entry.label, group);
+      byLabel.set(entry.same_name_label, group);
     }
     for (const group of byLabel.values()) {
       if (group.length > 1) problems.push(`Shared label is not unique on ${group.join(", ")}`);
@@ -96,7 +96,7 @@ export function buildCharacterGuessList(sources: GuessSource[]): GuessCharacter[
       aliases: source.aliases,
       testament: source.testament,
     };
-    if (source.sameNameLabel) entry.label = source.sameNameLabel;
+    if (source.sameNameLabel) entry.same_name_label = source.sameNameLabel;
     for (const key of Object.keys(entry)) {
       if (!ALLOWED.has(key)) {
         throw new ContentError([`Guess list field is not allowed: ${key}`]);
