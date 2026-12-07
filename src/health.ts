@@ -1,3 +1,4 @@
+import { contentFileDigests } from "./content/import.ts";
 import { sql } from "./db.ts";
 import { env } from "./env.ts";
 
@@ -14,11 +15,20 @@ export const HEALTH_ENV_NAMES = [
 
 export type HealthEnvName = (typeof HEALTH_ENV_NAMES)[number];
 
+export type ContentImportRecord = {
+  content_hash: string;
+  imported_at: string;
+};
+
 export type HealthReport = {
   env: Record<HealthEnvName, boolean>;
   db_ok: boolean;
   /** Puzzle row count. Greater than zero after a successful import. Null when the count cannot be read. */
   content_imported: number | null;
+  /** Latest content_imports row, or null when none can be read. */
+  content_import: ContentImportRecord | null;
+  /** Repo-relative ciphertext path to the sha256 of the file bytes. */
+  content_files: Record<string, string>;
 };
 
 function envFlags(): Record<HealthEnvName, boolean> {
@@ -27,18 +37,47 @@ function envFlags(): Record<HealthEnvName, boolean> {
   return flags;
 }
 
+function importedAt(value: unknown): string | null {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  if (typeof value === "string" && value.trim()) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+  return null;
+}
+
+async function latestImport(): Promise<ContentImportRecord | null> {
+  const row = await sql().one<{ content_hash: string; imported_at: unknown }>(
+    `SELECT content_hash, imported_at FROM content_imports ORDER BY imported_at DESC, content_hash DESC LIMIT 1`,
+  );
+  if (!row?.content_hash) return null;
+  const imported_at = importedAt(row.imported_at);
+  if (!imported_at) return null;
+  return { content_hash: row.content_hash, imported_at };
+}
+
 export async function healthReport(): Promise<HealthReport> {
   const flags = envFlags();
-  if (!flags.DATABASE_URL) return { env: flags, db_ok: false, content_imported: null };
+  const content_files = await contentFileDigests().catch(() => ({}));
+  const empty = { env: flags, content_imported: null, content_import: null, content_files };
+  if (!flags.DATABASE_URL) return { ...empty, db_ok: false };
   try {
     await sql().one("SELECT 1 AS ok");
   } catch {
-    return { env: flags, db_ok: false, content_imported: null };
+    return { ...empty, db_ok: false };
   }
+  let content_imported: number | null = null;
   try {
     const row = await sql().one<{ count: number | string }>("SELECT count(*)::int AS count FROM puzzles");
-    return { env: flags, db_ok: true, content_imported: Number(row?.count ?? 0) };
+    content_imported = Number(row?.count ?? 0);
   } catch {
-    return { env: flags, db_ok: true, content_imported: null };
+    content_imported = null;
   }
+  let content_import: ContentImportRecord | null = null;
+  try {
+    content_import = await latestImport();
+  } catch {
+    content_import = null;
+  }
+  return { env: flags, db_ok: true, content_imported, content_import, content_files };
 }
