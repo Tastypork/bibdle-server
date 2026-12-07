@@ -34,7 +34,7 @@ The Discord application id is `1577068495051558932`. It is public and lives in c
 
 ## Content
 
-`content/recipient.txt` is the public age recipient. The committed `content/*.gz.age` files are gzip, then age, and stay ciphertext. The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It never writes plaintext. If `DATABASE_URL` is unset, the build logs that it is skipping migrations and import, and the deploy succeeds. If `BIBDLE_PUZZLE_KEY` is unset, import logs that it is skipping and the deploy continues. `/api/health` reports each unset variable. `content_imported` stays null until a later import can be counted.
+`content/recipient.txt` is the public age recipient. The committed `content/*.gz.age` files, including `content/m2/`, are gzip, then age, and stay ciphertext. The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It never writes plaintext. It loads the root batch, then each later batch, and merges puzzles and schedules. If `DATABASE_URL` is unset, the build logs that it is skipping migrations and import, and the deploy succeeds. If `BIBDLE_PUZZLE_KEY` is unset, import logs that it is skipping and the deploy continues. `/api/health` reports each unset variable. `content_imported` stays null until a later import can be counted.
 
 ```bash
 npm run encrypt -- --input /path/to/private/plaintext --out content
