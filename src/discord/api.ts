@@ -18,6 +18,211 @@ export function discordApiBase(): string {
   return env("DISCORD_API_BASE") ?? "https://discord.com/api/v10";
 }
 
+const MAX_ATTEMPTS = 3;
+/** Cap one wait so a function cannot sleep for the whole Discord ban window. */
+const MAX_WAIT_MS = 5_000;
+
+type Bucket = { remaining: number; resetAt: number };
+
+const buckets = new Map<string, Bucket>();
+let globalReadyAt = 0;
+
+export function resetDiscordRateLimits(): void {
+  buckets.clear();
+  globalReadyAt = 0;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/** Status and Discord JSON error code only. The message never includes a token, URL, or body. */
+export class DiscordHttpError extends Error {
+  readonly status: number;
+  readonly code: number | undefined;
+
+  constructor(status: number, code?: number) {
+    super(code === undefined ? `Discord request failed (${status})` : `Discord request failed (${status}, ${code})`);
+    this.name = "DiscordHttpError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export type BotMessageResult =
+  | { ok: true; id: string }
+  | {
+      ok: false;
+      status: number;
+      code?: number;
+      missingMessage: boolean;
+      missingPermission: boolean;
+    };
+
+type DiscordJson = {
+  code?: unknown;
+  retry_after?: unknown;
+  global?: unknown;
+  id?: unknown;
+};
+
+/**
+ * Mentions stay visible and notify nobody. Replaces any caller `allowed_mentions`,
+ * including `users`, `roles`, and `replied_user`. Interaction callbacks keep the
+ * field inside `data` (types 4 and 7). Every other message body gets it at the top.
+ */
+export function silenceMentions(body: unknown): unknown {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const record = { ...(body as Record<string, unknown>) };
+  const data = record.data;
+  const callback = typeof record.type === "number" && !!data && typeof data === "object" && !Array.isArray(data);
+  if (callback) {
+    record.data = { ...(data as Record<string, unknown>), allowed_mentions: { parse: [] } };
+    return record;
+  }
+  record.allowed_mentions = { parse: [] };
+  return record;
+}
+
+function silentForm(form: FormData): FormData {
+  const next = new FormData();
+  let payload: unknown = {};
+  for (const [key, value] of form.entries()) {
+    if (key === "payload_json" && typeof value === "string") {
+      try {
+        payload = JSON.parse(value) as unknown;
+      } catch {
+        payload = {};
+      }
+      continue;
+    }
+    next.append(key, value);
+  }
+  next.set("payload_json", JSON.stringify(silenceMentions(payload)));
+  return next;
+}
+
+export function logDiscordFailure(event: string, result: { status: number; code?: number; id?: string }): void {
+  const code = result.code ?? 0;
+  const presence = result.id ? "message" : "no-message";
+  console.log(`discord ${event} ${result.status} ${code} ${presence}`);
+}
+
+function routeKey(method: string, path: string): string {
+  const scrubbed = path
+    .replace(/\/webhooks\/[^/]+\/[^/]+/, "/webhooks/:application/:token")
+    .replace(/\/messages\/[^/]+$/, "/messages/:id");
+  return `${method} ${scrubbed}`;
+}
+
+function asCode(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+function failure(status: number, code: number | undefined): BotMessageResult {
+  return {
+    ok: false,
+    status,
+    code,
+    missingMessage: status === 404 || code === 10008,
+    missingPermission: code === 50001 || code === 50013,
+  };
+}
+
+async function readJson(response: Response): Promise<DiscordJson> {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as DiscordJson;
+  } catch {
+    return {};
+  }
+}
+
+/** Discord's retry_after and Retry-After are seconds, including fractions. */
+function retryAfterMs(response: Response, body: DiscordJson): number {
+  const header = response.headers.get("retry-after");
+  const headerSeconds = header !== null && header.trim() !== "" ? Number(header) : Number.NaN;
+  const bodySeconds = typeof body.retry_after === "number" ? body.retry_after : Number.NaN;
+  const resetAfter = Number(response.headers.get("x-ratelimit-reset-after"));
+  const seconds = Number.isFinite(headerSeconds) ? headerSeconds : Number.isFinite(bodySeconds) ? bodySeconds : resetAfter;
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.min(MAX_WAIT_MS, Math.ceil(seconds * 1000));
+}
+
+function rememberLimits(route: string, response: Response): void {
+  const remaining = Number(response.headers.get("x-ratelimit-remaining"));
+  const resetAfter = Number(response.headers.get("x-ratelimit-reset-after"));
+  if (!Number.isFinite(remaining) || !Number.isFinite(resetAfter) || resetAfter < 0) return;
+  const state = { remaining, resetAt: Date.now() + resetAfter * 1000 };
+  const bucket = response.headers.get("x-ratelimit-bucket");
+  if (bucket) buckets.set(bucket, state);
+  buckets.set(route, state);
+}
+
+async function waitForTurn(route: string): Promise<void> {
+  const now = Date.now();
+  const bucket = buckets.get(route);
+  const bucketWait = bucket && bucket.remaining <= 0 ? bucket.resetAt - now : 0;
+  const globalWait = globalReadyAt - now;
+  const delay = Math.min(MAX_WAIT_MS, Math.max(0, bucketWait, globalWait));
+  if (delay > 0) await sleep(delay);
+}
+
+async function send(
+  base: string,
+  method: string,
+  path: string,
+  init: { json?: unknown; form?: FormData; botToken?: string },
+): Promise<{ status: number; body: DiscordJson }> {
+  const route = routeKey(method, path);
+  let lastStatus = 0;
+  let lastBody: DiscordJson = {};
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    await waitForTurn(route);
+    let response: Response;
+    try {
+      const headers: Record<string, string> = {};
+      if (init.botToken) headers.authorization = `Bot ${init.botToken}`;
+      let body: BodyInit | undefined;
+      if (init.form) {
+        body = silentForm(init.form);
+      } else {
+        headers["content-type"] = "application/json";
+        body = JSON.stringify(silenceMentions(init.json ?? {}));
+      }
+      response = await fetch(`${base}${path}`, { method, headers, body });
+    } catch {
+      throw new DiscordHttpError(0);
+    }
+    const body = await readJson(response);
+    if (response.status !== 429) {
+      rememberLimits(route, response);
+      return { status: response.status, body };
+    }
+    lastStatus = response.status;
+    lastBody = body;
+    if (attempt === MAX_ATTEMPTS) break;
+    const wait = retryAfterMs(response, body);
+    if (body.global === true || response.headers.get("x-ratelimit-scope") === "global") {
+      globalReadyAt = Date.now() + wait;
+    }
+    await sleep(wait);
+  }
+  return { status: lastStatus || 429, body: lastBody };
+}
+
+function messageResult(status: number, body: DiscordJson): BotMessageResult {
+  if (status < 200 || status >= 300) return failure(status, asCode(body.code));
+  const id = typeof body.id === "string" ? body.id : "";
+  if (!id) return failure(status, asCode(body.code));
+  return { ok: true, id };
+}
+
 export class DiscordApi {
   constructor(
     private base = discordApiBase(),
@@ -36,7 +241,7 @@ export class DiscordApi {
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body,
     });
-    if (!response.ok) throw new Error(`Discord token exchange failed (${response.status})`);
+    if (!response.ok) throw new DiscordHttpError(response.status);
     return (await response.json()) as DiscordToken;
   }
 
@@ -44,7 +249,7 @@ export class DiscordApi {
     const response = await fetch(`${this.base}/users/@me`, {
       headers: { authorization: `Bearer ${accessToken}` },
     });
-    if (!response.ok) throw new Error(`Discord user lookup failed (${response.status})`);
+    if (!response.ok) throw new DiscordHttpError(response.status);
     return (await response.json()) as DiscordUser;
   }
 
@@ -54,63 +259,42 @@ export class DiscordApi {
       headers: { authorization: `Bearer ${accessToken}` },
     });
     if (response.status === 404 || response.status === 403) return null;
-    if (!response.ok) throw new Error(`Discord membership check failed (${response.status})`);
+    if (!response.ok) throw new DiscordHttpError(response.status);
     return response.json();
   }
 
   async followUp(interactionToken: string, body: unknown): Promise<void> {
-    const response = await fetch(
-      `${this.base}/webhooks/${DISCORD_APPLICATION_ID}/${interactionToken}/messages/@original`,
-      {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      },
-    );
-    if (!response.ok) throw new Error(`Discord follow-up failed (${response.status})`);
+    const result = await send(this.base, "PATCH", `/webhooks/${DISCORD_APPLICATION_ID}/${interactionToken}/messages/@original`, {
+      json: body,
+    });
+    if (result.status < 200 || result.status >= 300) throw new DiscordHttpError(result.status, asCode(result.body.code));
   }
 
-  async createMessage(channelId: string, body: unknown): Promise<{ id: string }> {
-    return this.botJson(`/channels/${channelId}/messages`, "POST", body);
+  /** Interaction follow-up used only when the bot cannot post in the channel. */
+  async createFollowUp(interactionToken: string, body: unknown): Promise<BotMessageResult> {
+    const result = await send(this.base, "POST", `/webhooks/${DISCORD_APPLICATION_ID}/${interactionToken}`, { json: body });
+    return messageResult(result.status, result.body);
   }
 
-  async editMessage(channelId: string, messageId: string, body: unknown): Promise<{ id: string } | undefined> {
-    const response = await this.botFetch(`/channels/${channelId}/messages/${messageId}`, "PATCH", body);
-    if (response.status === 404) return undefined;
-    if (!response.ok) throw new Error(`Discord edit failed (${response.status})`);
-    return (await response.json()) as { id: string };
+  async createMessage(channelId: string, body: unknown): Promise<BotMessageResult> {
+    return this.botMessage("POST", `/channels/${channelId}/messages`, { json: body });
   }
 
-  async uploadMessage(channelId: string, content: string, file: Uint8Array, filename: string): Promise<{ id: string }> {
-    if (!this.botToken) throw new Error("Missing environment variable DISCORD_BOT_TOKEN");
+  async editMessage(channelId: string, messageId: string, body: unknown): Promise<BotMessageResult> {
+    return this.botMessage("PATCH", `/channels/${channelId}/messages/${messageId}`, { json: body });
+  }
+
+  async uploadMessage(channelId: string, content: string, file: Uint8Array, filename: string): Promise<BotMessageResult> {
     const form = new FormData();
     form.set("payload_json", JSON.stringify({ content }));
     form.set("files[0]", new Blob([Buffer.from(file)]), filename);
-    const response = await fetch(`${this.base}/channels/${channelId}/messages`, {
-      method: "POST",
-      headers: { authorization: `Bot ${this.botToken}` },
-      body: form,
-    });
-    if (!response.ok) throw new Error(`Discord upload failed (${response.status})`);
-    return (await response.json()) as { id: string };
+    return this.botMessage("POST", `/channels/${channelId}/messages`, { form });
   }
 
-  private async botJson(path: string, method: string, body: unknown): Promise<{ id: string }> {
-    const response = await this.botFetch(path, method, body);
-    if (!response.ok) throw new Error(`Discord ${method} ${path} failed (${response.status})`);
-    return (await response.json()) as { id: string };
-  }
-
-  private botFetch(path: string, method: string, body: unknown): Promise<Response> {
-    if (!this.botToken) throw new Error("Missing environment variable DISCORD_BOT_TOKEN");
-    return fetch(`${this.base}${path}`, {
-      method,
-      headers: {
-        authorization: `Bot ${this.botToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
+  private async botMessage(method: string, path: string, init: { json?: unknown; form?: FormData }): Promise<BotMessageResult> {
+    if (!this.botToken) throw new DiscordHttpError(0);
+    const result = await send(this.base, method, path, { ...init, botToken: this.botToken });
+    return messageResult(result.status, result.body);
   }
 }
 

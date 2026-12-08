@@ -7,7 +7,7 @@ import { ensureCommandsRegistered } from "../discord/register.ts";
 import { databaseUrl, postgresConfig, sql } from "../db.ts";
 import { DiscordApi } from "../discord/api.ts";
 import { handleInteraction } from "../discord/interactions.ts";
-import { refreshLiveEmbed } from "../discord/live.ts";
+import { isDirectChannel, refreshLiveEmbed } from "../discord/live.ts";
 import { env, requireEnv } from "../env.ts";
 import { ApiError, DbNotConfiguredError } from "../errors.ts";
 import { apiError, json } from "../http.ts";
@@ -73,7 +73,7 @@ async function route(request: Request, context: RequestContext): Promise<Respons
   const gameImage = match(path, "/api/game/:game/portrait");
   if (gameImage && request.method === "GET") return getGamePortrait(request, gameImage.game);
   const guess = match(path, "/api/game/:game/guess");
-  if (guess && request.method === "POST") return postGuess(request, guess.game);
+  if (guess && request.method === "POST") return postGuess(request, guess.game, context);
   const game = match(path, "/api/game/:game");
   if (game && request.method === "GET") return getOneGame(request, url, game.game);
 
@@ -228,27 +228,30 @@ async function getOneGame(request: Request, url: URL, game: string): Promise<Res
   return json(await getGame(player.id, mode));
 }
 
-async function postGuess(request: Request, game: string): Promise<Response> {
+async function postGuess(request: Request, game: string, context: RequestContext): Promise<Response> {
   const mode = modeOr404(game);
   const { session, player } = await requirePlayer(request);
   if (guessLimiter.hit(player.id)) throw new ApiError(429, "rate_limited", "Too many requests. Try again shortly.");
   const body = await readJson(request);
   const guildId = stringField(new URL(request.url), body, "guild_id");
   const channelId = stringField(new URL(request.url), body, "channel_id");
+  const channelType = body.channel_type;
   await requireMember(session, player.id, guildId, false);
-  if (guildId) await noteLaunch(guildId, channelId);
+  if (guildId && !isDirectChannel(channelType)) await noteLaunch(guildId, channelId);
   const index = body.index;
   if (typeof index !== "number") throw new ApiError(409, "bad_index", "Guesses must use the next index.");
   const rawGuess = mode === "shakespeare" ? (body.answer ?? body.guess_id) : body.guess_id;
   const guess = typeof rawGuess === "string" ? rawGuess : "";
   if (!guess) throw new ApiError(400, "invalid_guess", "Choose a guess from the list.");
-  const view = await submitGuess({ playerId: player.id, mode, index, guess });
-  if (guildId && channelId && env("DISCORD_BOT_TOKEN")) {
-    await refreshLiveEmbed(guildId, channelId).catch((error) => {
+  const submitted = await submitGuess({ playerId: player.id, mode, index, guess });
+  if (submitted.refreshLive && guildId && channelId && !isDirectChannel(channelType) && env("DISCORD_BOT_TOKEN")) {
+    const task = refreshLiveEmbed(guildId, channelId).catch((error) => {
       console.error(error instanceof Error ? error.name : "embed");
     });
+    if (context.waitUntil) context.waitUntil(task);
+    else await task;
   }
-  return json(view);
+  return json(submitted.view);
 }
 
 async function lists() {
@@ -325,6 +328,7 @@ async function postShare(request: Request): Promise<Response> {
   const guildId = String(form.get("guild_id") ?? "");
   const channelId = String(form.get("channel_id") ?? "");
   const game = String(form.get("game") ?? "");
+  if (isDirectChannel(form.get("channel_type"))) return json({ share: "client" });
   if (!guildId) throw new ApiError(400, "no_guild", "Share a card from a server channel.");
   await requireMember(session, player.id, guildId, true);
   const image = form.get("image");
@@ -333,5 +337,5 @@ async function postShare(request: Request): Promise<Response> {
   if (bytes.byteLength > MAX_PNG || !isPng(bytes)) {
     throw new ApiError(400, "invalid_guess", bytes.byteLength > MAX_PNG ? "Images must be 4 MB or smaller." : "The card must be a PNG.");
   }
-  return json(await shareCard(player, guildId, channelId, game, bytes));
+  return json(await shareCard(player, guildId, channelId, game, bytes, new Date(), form.get("channel_type")));
 }

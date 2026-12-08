@@ -38,6 +38,8 @@ const GUILD_ID = /^\d{2,32}$/;
 
 const completedDeploys = new Set<string>();
 const inflight = new Map<string, Promise<CommandsSkip | null>>();
+/** Epoch ms when this instance may retry a failed deploy. Skips the direct connection until then. */
+const retryNotBefore = new Map<string, number>();
 
 function readersFromEnv(): CredentialReaders {
   return {
@@ -49,6 +51,7 @@ function readersFromEnv(): CredentialReaders {
 export function resetCommandRegistrationMemory(): void {
   completedDeploys.clear();
   inflight.clear();
+  retryNotBefore.clear();
 }
 
 /** Fail closed. The client secret is read only after a production deploy id is present. */
@@ -255,9 +258,14 @@ async function registerDeploy(deployId: string, readers: CredentialReaders, now:
     const existing = await registrationRow(deployId);
     if (existing?.complete) {
       completedDeploys.add(deployId);
+      retryNotBefore.delete(deployId);
       return;
     }
-    if (existing && retryWaiting(existing, now)) return;
+    if (existing && retryWaiting(existing, now)) {
+      const at = registeredAt(existing.registered_at);
+      if (at) retryNotBefore.set(deployId, Date.parse(at) + REGISTRATION_RETRY_MS);
+      return;
+    }
     const secret = readers.secret();
     const guildId = readers.guildId();
     if (!secret || !guildId || !GUILD_ID.test(guildId)) return;
@@ -287,7 +295,12 @@ async function registerDeploy(deployId: string, readers: CredentialReaders, now:
       status = 0;
     }
     await storeRegistration({ deployId, guildId, status, step, handler, complete, at: now });
-    if (complete) completedDeploys.add(deployId);
+    if (complete) {
+      completedDeploys.add(deployId);
+      retryNotBefore.delete(deployId);
+      return;
+    }
+    retryNotBefore.set(deployId, now.getTime() + REGISTRATION_RETRY_MS);
   });
 }
 
@@ -306,9 +319,11 @@ export async function ensureCommandsRegistered(
   if (skip) return skip;
   const deployId = gate?.id?.trim() ?? "";
   if (completedDeploys.has(deployId)) return null;
+  const now = options?.now ?? new Date();
+  const notBefore = retryNotBefore.get(deployId);
+  if (notBefore !== undefined && now.getTime() < notBefore) return null;
   const pending = inflight.get(deployId);
   if (pending) return pending;
-  const now = options?.now ?? new Date();
   const run = registerDeploy(deployId, readers, now)
     .then(() => null)
     .catch(() => null)

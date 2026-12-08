@@ -62,7 +62,7 @@ describe("GET /api/health", () => {
     }
     assert.equal(response.text.includes(databaseUrl), false);
     assert.equal(response.text.includes("bibdle:bibdle"), false);
-    assert.deepEqual(Object.keys(body).sort(), ["commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
+    assert.deepEqual(Object.keys(body).sort(), ["channel_posts", "commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
     assert.equal(response.json?.commands, null);
     assert.equal(response.json?.entry_point_handler, null);
     assert.equal(response.json?.commands_skip, "not_production");
@@ -134,7 +134,7 @@ describe("GET /api/health", () => {
       content_import: { content_hash: string; imported_at: string } | null;
       content_files: Record<string, string>;
     };
-    assert.deepEqual(Object.keys(response.json ?? {}).sort(), ["commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
+    assert.deepEqual(Object.keys(response.json ?? {}).sort(), ["channel_posts", "commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
     assert.equal(response.json?.commands, null);
     assert.equal(response.json?.entry_point_handler, null);
     assert.equal(response.json?.commands_skip, "not_production");
