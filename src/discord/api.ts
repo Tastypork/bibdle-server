@@ -68,6 +68,42 @@ type DiscordJson = {
   id?: unknown;
 };
 
+/**
+ * Mentions stay visible and notify nobody. Replaces any caller `allowed_mentions`,
+ * including `users`, `roles`, and `replied_user`. Interaction callbacks keep the
+ * field inside `data` (types 4 and 7). Every other message body gets it at the top.
+ */
+export function silenceMentions(body: unknown): unknown {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const record = { ...(body as Record<string, unknown>) };
+  const data = record.data;
+  const callback = typeof record.type === "number" && !!data && typeof data === "object" && !Array.isArray(data);
+  if (callback) {
+    record.data = { ...(data as Record<string, unknown>), allowed_mentions: { parse: [] } };
+    return record;
+  }
+  record.allowed_mentions = { parse: [] };
+  return record;
+}
+
+function silentForm(form: FormData): FormData {
+  const next = new FormData();
+  let payload: unknown = {};
+  for (const [key, value] of form.entries()) {
+    if (key === "payload_json" && typeof value === "string") {
+      try {
+        payload = JSON.parse(value) as unknown;
+      } catch {
+        payload = {};
+      }
+      continue;
+    }
+    next.append(key, value);
+  }
+  next.set("payload_json", JSON.stringify(silenceMentions(payload)));
+  return next;
+}
+
 export function logDiscordFailure(event: string, result: { status: number; code?: number; id?: string }): void {
   const code = result.code ?? 0;
   const presence = result.id ? "message" : "no-message";
@@ -154,10 +190,10 @@ async function send(
       if (init.botToken) headers.authorization = `Bot ${init.botToken}`;
       let body: BodyInit | undefined;
       if (init.form) {
-        body = init.form;
+        body = silentForm(init.form);
       } else {
         headers["content-type"] = "application/json";
-        body = JSON.stringify(init.json ?? {});
+        body = JSON.stringify(silenceMentions(init.json ?? {}));
       }
       response = await fetch(`${base}${path}`, { method, headers, body });
     } catch {

@@ -8,7 +8,7 @@ import { env } from "../env.ts";
 import { formatRows, leaderboard, scoreboard } from "../game/boards.ts";
 import { boxEmoji, MODE_LABEL, MODE_ORDER, parseMode } from "../modes.ts";
 import { addDays, laDateString } from "../time.ts";
-import { DiscordApi, type DiscordUser } from "./api.ts";
+import { DiscordApi, silenceMentions, type DiscordUser } from "./api.ts";
 import { optionValue, type CommandOption } from "./commands.ts";
 import { isDirectChannel, refreshLiveEmbed } from "./live.ts";
 import { verifyDiscordRequest } from "./verify.ts";
@@ -61,7 +61,7 @@ export async function handleInteraction(
     return json({ type: 12 });
   }
   if (interaction.type !== 2 || !interaction.token) {
-    return json({ type: 4, data: { content: "Bibdle doesn't use that interaction." } });
+    return json(silenceMentions({ type: 4, data: { content: "Bibdle doesn't use that interaction." } }));
   }
   const token = interaction.token;
   const task = commandBody(interaction, deploy)
