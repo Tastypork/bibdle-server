@@ -7,9 +7,10 @@ import { DISCORD_APPLICATION_ID } from "../src/discord/constants.ts";
 import {
   ENTRY_POINT_APP_HANDLER,
   commandNames,
+  REGISTRATION_RETRY_MS,
   ensureCommandsRegistered,
   resetCommandRegistrationMemory,
-  type CommandRegistrationSource,
+  type DeployGate,
 } from "../src/discord/register.ts";
 import { signDiscordBody } from "../src/discord/verify.ts";
 import { api, useDatabase } from "./harness.ts";
@@ -22,7 +23,7 @@ useDatabase();
 const SECRET = "sentinel-client-secret-zz";
 const ACCESS = "sentinel-access-token-zz";
 const GUILD = "802272163536961627";
-const KEYS = ["CONTEXT", "DEPLOY_ID", "DISCORD_CLIENT_SECRET", "DISCORD_TEST_GUILD_ID", "DISCORD_API_BASE", "DISCORD_PUBLIC_KEY"] as const;
+const KEYS = ["DISCORD_CLIENT_SECRET", "DISCORD_TEST_GUILD_ID", "DISCORD_API_BASE", "DISCORD_PUBLIC_KEY"] as const;
 const saved = new Map<string, string | undefined>();
 
 type Call = { url: string; method: string; authorization: string | null; body: string };
@@ -50,12 +51,10 @@ function bodyText(body: BodyInit | null | undefined): string {
   return "";
 }
 
-function source(context: string | undefined, deployId = "deploy-1"): CommandRegistrationSource & { reads: () => number } {
+function countingReaders(): { secret: () => string | undefined; guildId: () => string | undefined; reads: () => number } {
   let reads = 0;
   return {
-    context: () => context,
-    deployId: () => deployId,
-    clientSecret: () => {
+    secret: () => {
       reads += 1;
       return SECRET;
     },
@@ -64,23 +63,26 @@ function source(context: string | undefined, deployId = "deploy-1"): CommandRegi
   };
 }
 
+function production(id?: string): DeployGate {
+  return { context: "production", id };
+}
+
 describe("production command registration", () => {
-  it("skips every context except production without reading the client secret", async () => {
+  it("registers only for a production deploy id and does not read the secret otherwise", async () => {
     for (const context of [undefined, "", "deploy-preview", "branch-deploy", "dev", "Production"]) {
       resetCommandRegistrationMemory();
-      const registration = source(context);
-      await ensureCommandsRegistered(registration);
-      assert.equal(registration.reads(), 0, String(context));
+      const readers = countingReaders();
+      assert.equal(await ensureCommandsRegistered({ context, id: "deploy-1" }, { readers }), "not_production");
+      assert.equal(readers.reads(), 0, String(context));
     }
-    const missingDeploy = source("production", "   ");
-    await ensureCommandsRegistered(missingDeploy);
-    assert.equal(missingDeploy.reads(), 0);
+    const missing = countingReaders();
+    assert.equal(await ensureCommandsRegistered(production(), { readers: missing }), "no_deploy_id");
+    assert.equal(await ensureCommandsRegistered(production("   "), { readers: missing }), "no_deploy_id");
+    assert.equal(missing.reads(), 0);
   });
 
   it("registers once per deploy and keeps the sentinel out of logs and health", async () => {
     rememberEnv();
-    process.env.CONTEXT = "production";
-    process.env.DEPLOY_ID = "deploy-commands";
     process.env.DISCORD_CLIENT_SECRET = SECRET;
     process.env.DISCORD_TEST_GUILD_ID = GUILD;
     delete process.env.DISCORD_API_BASE;
@@ -113,7 +115,8 @@ describe("production command registration", () => {
       return new Response(JSON.stringify({ leaked: SECRET }), { status: 500 });
     }) as typeof fetch;
     try {
-      const health = await api("GET", "/api/health");
+      const deploy = { context: "production", id: "deploy-commands" };
+      const health = await api("GET", "/api/health", { deploy });
       assert.equal(health.status, 200);
       const commands = health.json?.commands as {
         guild_id: string;
@@ -131,6 +134,7 @@ describe("production command registration", () => {
       assert.equal(Number.isNaN(Date.parse(commands.at)), false);
       assert.deepEqual(Object.keys(commands).sort(), ["at", "deploy_id", "guild_id", "http_status", "names", "step"]);
       assert.equal(health.json?.entry_point_handler, 1);
+      assert.equal(health.json?.commands_skip, null);
       assert.equal(health.text.includes(SECRET), false);
       assert.equal(health.text.includes(ACCESS), false);
       const logged = logs.join("\n");
@@ -157,11 +161,11 @@ describe("production command registration", () => {
       assert.equal(patch?.url.endsWith("/commands/entry-1"), true);
       assert.deepEqual(JSON.parse(patch?.body ?? "null"), { handler: 1 });
       const before = calls.length;
-      const again = await api("GET", "/api/health");
+      const again = await api("GET", "/api/health", { deploy });
       assert.equal(again.json?.entry_point_handler, 1);
       assert.equal(calls.length, before);
       resetCommandRegistrationMemory();
-      await api("GET", "/api/health");
+      await api("GET", "/api/health", { deploy });
       assert.equal(calls.length, before);
     } finally {
       globalThis.fetch = originalFetch;
@@ -171,7 +175,6 @@ describe("production command registration", () => {
 
   it("records a token 401 and a commands 403 without retrying or leaking bodies", async () => {
     rememberEnv();
-    process.env.CONTEXT = "production";
     process.env.DISCORD_CLIENT_SECRET = SECRET;
     process.env.DISCORD_TEST_GUILD_ID = GUILD;
     delete process.env.DISCORD_API_BASE;
@@ -199,8 +202,7 @@ describe("production command registration", () => {
       return new Response(JSON.stringify({ message: SECRET, access_token: ACCESS }), { status: 403 });
     }) as typeof fetch;
     try {
-      process.env.DEPLOY_ID = "deploy-token-401";
-      const denied = await api("GET", "/api/health");
+      const denied = await api("GET", "/api/health", { deploy: production("deploy-token-401") });
       const tokenCommands = denied.json?.commands as { step: string; http_status: number; names: string[] };
       assert.equal(denied.status, 200);
       assert.equal(tokenCommands.step, "token");
@@ -210,13 +212,12 @@ describe("production command registration", () => {
       assert.equal(denied.json?.db_ok, true);
       assert.equal(calls.filter((call) => call.method === "PUT").length, 0);
       const tokenCount = calls.length;
-      await api("GET", "/api/health");
+      await api("GET", "/api/health", { deploy: production("deploy-token-401") });
       assert.equal(calls.length, tokenCount);
 
       mode = "commands";
-      process.env.DEPLOY_ID = "deploy-commands-403";
       resetCommandRegistrationMemory();
-      const forbidden = await api("GET", "/api/health");
+      const forbidden = await api("GET", "/api/health", { deploy: production("deploy-commands-403") });
       const putCommands = forbidden.json?.commands as { step: string; http_status: number };
       assert.equal(putCommands.step, "commands");
       assert.equal(putCommands.http_status, 403);
@@ -234,6 +235,8 @@ describe("production command registration", () => {
 
   it("posts one entry-point command when none exists and coalesces concurrent callers", async () => {
     rememberEnv();
+    process.env.DISCORD_CLIENT_SECRET = SECRET;
+    process.env.DISCORD_TEST_GUILD_ID = GUILD;
     delete process.env.DISCORD_API_BASE;
     const calls: Call[] = [];
     const originalFetch = globalThis.fetch;
@@ -247,8 +250,8 @@ describe("production command registration", () => {
       return new Response("{}", { status: 500 });
     }) as typeof fetch;
     try {
-      const registration = source("production", "deploy-post");
-      await Promise.all([ensureCommandsRegistered(registration), ensureCommandsRegistered(registration)]);
+      const gate = production("deploy-post");
+      await Promise.all([ensureCommandsRegistered(gate), ensureCommandsRegistered(gate)]);
       assert.equal(calls.filter((call) => call.url.endsWith("/oauth2/token")).length, 1);
       assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
       assert.equal(calls.filter((call) => call.method === "POST" && call.url.endsWith("/commands")).length, 1);
@@ -262,6 +265,71 @@ describe("production command registration", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it("retries a 403 after five minutes and then stops", async () => {
+    rememberEnv();
+    process.env.DISCORD_CLIENT_SECRET = SECRET;
+    process.env.DISCORD_TEST_GUILD_ID = GUILD;
+    delete process.env.DISCORD_API_BASE;
+    const calls: string[] = [];
+    const originalFetch = globalThis.fetch;
+    let allow = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${url}`);
+      if (url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: ACCESS }), { status: 200 });
+      if (method === "PUT") return new Response("{}", { status: allow ? 200 : 403 });
+      if (method === "GET") return new Response(JSON.stringify([{ id: "entry-1", type: 4 }]), { status: 200 });
+      if (method === "PATCH") return new Response(JSON.stringify({ handler: 1 }), { status: 200 });
+      return new Response("{}", { status: 500 });
+    }) as typeof fetch;
+    const gate = production("deploy-retry");
+    const start = new Date("2026-12-08T12:00:00.000Z");
+    try {
+      await ensureCommandsRegistered(gate, { now: start });
+      const afterFailure = calls.length;
+      assert.ok(afterFailure > 0);
+      await ensureCommandsRegistered(gate, { now: new Date(start.getTime() + 4 * 60 * 1000) });
+      assert.equal(calls.length, afterFailure);
+      allow = true;
+      await ensureCommandsRegistered(gate, { now: new Date(start.getTime() + REGISTRATION_RETRY_MS) });
+      const health = await api("GET", "/api/health", { deploy: gate });
+      assert.equal((health.json?.commands as { http_status: number; step: string }).http_status, 200);
+      assert.equal((health.json?.commands as { step: string }).step, "commands");
+      assert.equal(health.json?.entry_point_handler, 1);
+      assert.equal(health.json?.commands_skip, null);
+      const done = calls.length;
+      resetCommandRegistrationMemory();
+      await ensureCommandsRegistered(gate, { now: new Date(start.getTime() + 60 * 60 * 1000) });
+      assert.equal(calls.length, done);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("reports commands_skip on health for each gate", async () => {
+    rememberEnv();
+    process.env.DISCORD_CLIENT_SECRET = SECRET;
+    process.env.DISCORD_TEST_GUILD_ID = GUILD;
+    const preview = await api("GET", "/api/health", { deploy: { context: "deploy-preview", id: "preview-1" } });
+    assert.equal(preview.json?.commands_skip, "not_production");
+    assert.equal(preview.json?.commands, null);
+    const branch = await api("GET", "/api/health", { deploy: { context: "branch-deploy", id: "branch-1" } });
+    assert.equal(branch.json?.commands_skip, "not_production");
+    const noId = await api("GET", "/api/health", { deploy: { context: "production" } });
+    assert.equal(noId.json?.commands_skip, "no_deploy_id");
+    assert.equal(noId.text.includes(SECRET), false);
+    delete process.env.DISCORD_CLIENT_SECRET;
+    const missingSecret = await api("GET", "/api/health", { deploy: production("deploy-missing") });
+    assert.equal(missingSecret.json?.commands_skip, "missing_config");
+    assert.equal(missingSecret.text.includes(GUILD), false);
+    process.env.DISCORD_CLIENT_SECRET = SECRET;
+    delete process.env.DISCORD_TEST_GUILD_ID;
+    const missingGuild = await api("GET", "/api/health", { deploy: production("deploy-missing") });
+    assert.equal(missingGuild.json?.commands_skip, "missing_config");
+    assert.equal(missingGuild.text.includes(SECRET), false);
   });
 });
 

@@ -62,9 +62,10 @@ describe("GET /api/health", () => {
     }
     assert.equal(response.text.includes(databaseUrl), false);
     assert.equal(response.text.includes("bibdle:bibdle"), false);
-    assert.deepEqual(Object.keys(body).sort(), ["commands", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
+    assert.deepEqual(Object.keys(body).sort(), ["commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
     assert.equal(response.json?.commands, null);
     assert.equal(response.json?.entry_point_handler, null);
+    assert.equal(response.json?.commands_skip, "not_production");
 
     delete process.env.DISCORD_TEST_GUILD_ID;
     const missing = await api("GET", "/api/health");
@@ -81,6 +82,7 @@ describe("GET /api/health", () => {
       assert.equal(response.json?.content_imported, null);
       assert.equal(response.json?.commands, null);
       assert.equal(response.json?.entry_point_handler, null);
+      assert.equal(response.json?.commands_skip, "not_production");
       assert.equal(response.text.includes("canary-database-url-zz"), false);
       assert.equal(response.text.includes("127.0.0.1:1"), false);
     } finally {
@@ -103,6 +105,7 @@ describe("GET /api/health", () => {
       assert.equal(health.json?.content_import, null);
       assert.equal(health.json?.commands, null);
       assert.equal(health.json?.entry_point_handler, null);
+      assert.equal(health.json?.commands_skip, "not_production");
       const day = await api("GET", "/api/day");
       assert.equal(day.status, 503);
       assert.equal((day.json?.error as { code: string }).code, "db_not_configured");
@@ -131,9 +134,10 @@ describe("GET /api/health", () => {
       content_import: { content_hash: string; imported_at: string } | null;
       content_files: Record<string, string>;
     };
-    assert.deepEqual(Object.keys(response.json ?? {}).sort(), ["commands", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
+    assert.deepEqual(Object.keys(response.json ?? {}).sort(), ["commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
     assert.equal(response.json?.commands, null);
     assert.equal(response.json?.entry_point_handler, null);
+    assert.equal(response.json?.commands_skip, "not_production");
     assert.equal(body.content_import?.content_hash, hash);
     assert.equal(body.content_import?.imported_at, importedAt);
     assert.equal(Object.keys(body.content_import ?? {}).sort().join(","), "content_hash,imported_at");

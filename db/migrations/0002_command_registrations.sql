@@ -6,7 +6,8 @@ CREATE TABLE command_registrations (
   guild_id text NOT NULL,
   names text[] NOT NULL,
   http_status integer NOT NULL,
-  step text NOT NULL CHECK (step IN ('token', 'commands')),
+  step text NOT NULL CHECK (step IN ('token', 'commands', 'entry_point')),
   entry_point_handler integer,
+  complete boolean NOT NULL DEFAULT false,
   registered_at timestamptz NOT NULL DEFAULT now()
 );

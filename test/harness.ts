@@ -49,7 +49,7 @@ export async function signIn(discordUserId = "user-1", name = "Ada Player", guil
 export async function api(
   method: string,
   pathname: string,
-  options?: { token?: string; body?: unknown; guild?: string; channel?: string },
+  options?: { token?: string; body?: unknown; guild?: string; channel?: string; deploy?: { context?: string; id?: string } },
 ) {
   const url = new URL(pathname, "http://bibdle.test");
   if (options?.guild) {
@@ -63,7 +63,7 @@ export async function api(
     headers.set("content-type", "application/json");
     body = JSON.stringify(options.body);
   }
-  const response = await handleRequest(new Request(url, { method, headers, body }));
+  const response = await handleRequest(new Request(url, { method, headers, body }), { deploy: options?.deploy });
   const text = await response.text();
   return {
     status: response.status,

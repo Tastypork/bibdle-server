@@ -1,6 +1,13 @@
 import { contentFileDigests } from "./content/import.ts";
 import { sql } from "./db.ts";
-import { ensureCommandsRegistered, latestCommandRegistration, type CommandRegistration } from "./discord/register.ts";
+import {
+  commandsSkip,
+  ensureCommandsRegistered,
+  latestCommandRegistration,
+  type CommandRegistration,
+  type CommandsSkip,
+  type DeployGate,
+} from "./discord/register.ts";
 import { env } from "./env.ts";
 
 /** Names only. The handler reports whether each variable is set, never its value. */
@@ -34,6 +41,8 @@ export type HealthReport = {
   commands: Omit<CommandRegistration, "entry_point_handler"> | null;
   /** Handler value Discord returned for the entry-point command, or null. */
   entry_point_handler: number | null;
+  /** Why this request did not register commands. Null when registration may run. */
+  commands_skip: CommandsSkip | null;
 };
 
 function envFlags(): Record<HealthEnvName, boolean> {
@@ -61,9 +70,10 @@ async function latestImport(): Promise<ContentImportRecord | null> {
   return { content_hash: row.content_hash, imported_at };
 }
 
-export async function healthReport(): Promise<HealthReport> {
+export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
   const flags = envFlags();
   const content_files = await contentFileDigests().catch(() => ({}));
+  const commands_skip = commandsSkip(gate);
   const empty = {
     env: flags,
     content_imported: null,
@@ -71,6 +81,7 @@ export async function healthReport(): Promise<HealthReport> {
     content_files,
     commands: null,
     entry_point_handler: null,
+    commands_skip,
   };
   if (!flags.DATABASE_URL) return { ...empty, db_ok: false };
   try {
@@ -93,8 +104,9 @@ export async function healthReport(): Promise<HealthReport> {
   }
   let commands: HealthReport["commands"] = null;
   let entry_point_handler: number | null = null;
+  let skip = commands_skip;
   try {
-    await ensureCommandsRegistered();
+    if (skip === null) skip = await ensureCommandsRegistered(gate);
     const registration = await latestCommandRegistration();
     if (registration) {
       entry_point_handler = registration.entry_point_handler;
@@ -111,5 +123,14 @@ export async function healthReport(): Promise<HealthReport> {
     commands = null;
     entry_point_handler = null;
   }
-  return { env: flags, db_ok: true, content_imported, content_import, content_files, commands, entry_point_handler };
+  return {
+    env: flags,
+    db_ok: true,
+    content_imported,
+    content_import,
+    content_files,
+    commands,
+    entry_point_handler,
+    commands_skip: skip,
+  };
 }

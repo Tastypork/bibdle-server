@@ -23,6 +23,8 @@ const MAX_PNG = 4 * 1024 * 1024;
 
 export type RequestContext = {
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** Netlify function context.deploy. Missing values fail closed and do not register. */
+  deploy?: { context?: string; id?: string };
 };
 
 export async function handleRequest(request: Request, context: RequestContext = {}): Promise<Response> {
@@ -39,15 +41,15 @@ export async function handleRequest(request: Request, context: RequestContext = 
 async function route(request: Request, context: RequestContext): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
-  if (path === "/api/interactions") return handleInteraction(request, context.waitUntil);
+  if (path === "/api/interactions") return handleInteraction(request, context.waitUntil, context.deploy);
   if (path === "/api/health") {
     if (request.method !== "GET") return methodNotAllowed();
-    return json(await healthReport());
+    return json(await healthReport(context.deploy));
   }
   const configuredUrl = databaseUrl();
   if (!configuredUrl) throw new DbNotConfiguredError();
   postgresConfig(configuredUrl);
-  await ensureCommandsRegistered();
+  await ensureCommandsRegistered(context.deploy);
   await ensureImported();
 
   if (path === "/api/auth/discord" && request.method === "POST") return authDiscord(request);

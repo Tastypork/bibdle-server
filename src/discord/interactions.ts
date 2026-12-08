@@ -1,6 +1,6 @@
 import { ensureMembership, noteLaunch, upsertPlayer } from "../auth/players.ts";
 import { ensureImported } from "../content/import.ts";
-import { ensureCommandsRegistered } from "./register.ts";
+import { ensureCommandsRegistered, type DeployGate } from "./register.ts";
 import { databaseUrl, postgresConfig, sql } from "../db.ts";
 import { json, text } from "../http.ts";
 import { DbNotConfiguredError } from "../errors.ts";
@@ -28,7 +28,11 @@ function isLaunch(interaction: Interaction): boolean {
   return interaction.data?.name === "start" || interaction.data?.type === 4;
 }
 
-export async function handleInteraction(request: Request, waitUntil?: (promise: Promise<unknown>) => void): Promise<Response> {
+export async function handleInteraction(
+  request: Request,
+  waitUntil?: (promise: Promise<unknown>) => void,
+  deploy?: DeployGate,
+): Promise<Response> {
   const raw = await request.text();
   const signature = request.headers.get("x-signature-ed25519");
   const timestamp = request.headers.get("x-signature-timestamp");
@@ -44,7 +48,7 @@ export async function handleInteraction(request: Request, waitUntil?: (promise: 
   if (!configuredUrl) throw new DbNotConfiguredError();
   postgresConfig(configuredUrl);
   if (isLaunch(interaction)) {
-    const task = launchSideEffects(interaction).catch((error) => {
+    const task = launchSideEffects(interaction, deploy).catch((error) => {
       console.error(error instanceof Error ? error.name : "launch");
     });
     waitUntil?.(task);
@@ -54,7 +58,7 @@ export async function handleInteraction(request: Request, waitUntil?: (promise: 
     return json({ type: 4, data: { content: "Bibdle doesn't use that interaction." } });
   }
   const token = interaction.token;
-  const task = commandBody(interaction)
+  const task = commandBody(interaction, deploy)
     .then((body) => new DiscordApi().followUp(token, body))
     .catch((error) => {
       console.error(error instanceof Error ? error.name : "interaction");
@@ -64,8 +68,8 @@ export async function handleInteraction(request: Request, waitUntil?: (promise: 
   return json({ type: 5 });
 }
 
-async function launchSideEffects(interaction: Interaction): Promise<void> {
-  await ensureCommandsRegistered();
+async function launchSideEffects(interaction: Interaction, deploy?: DeployGate): Promise<void> {
+  await ensureCommandsRegistered(deploy);
   await ensureImported();
   const user = interaction.member?.user ?? interaction.user;
   if (!user) return;
@@ -85,8 +89,8 @@ async function launchSideEffects(interaction: Interaction): Promise<void> {
   }
 }
 
-async function commandBody(interaction: Interaction): Promise<unknown> {
-  await ensureCommandsRegistered();
+async function commandBody(interaction: Interaction, deploy?: DeployGate): Promise<unknown> {
+  await ensureCommandsRegistered(deploy);
   await ensureImported();
   const user = interaction.member?.user ?? interaction.user;
   if (!user) return { content: "Bibdle couldn't tell who sent that." };

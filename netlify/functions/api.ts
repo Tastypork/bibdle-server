@@ -6,7 +6,13 @@ export default async (request: Request, context: Context) => {
     const candidate = context as Context & { waitUntil?: (promise: Promise<unknown>) => void };
     if (typeof candidate.waitUntil === "function") candidate.waitUntil(promise);
   };
-  return handleRequest(request, { waitUntil });
+  return handleRequest(request, {
+    waitUntil,
+    deploy: {
+      context: context.deploy.context,
+      id: context.deploy.id,
+    },
+  });
 };
 
 export const config: Config = {
