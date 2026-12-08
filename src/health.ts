@@ -9,6 +9,7 @@ import {
   type DeployGate,
 } from "./discord/register.ts";
 import { env } from "./env.ts";
+import { laDateString } from "./time.ts";
 
 /** Names only. The handler reports whether each variable is set, never its value. */
 export const HEALTH_ENV_NAMES = [
@@ -43,7 +44,38 @@ export type HealthReport = {
   entry_point_handler: number | null;
   /** Why this request did not register commands. Null when registration may run. */
   commands_skip: CommandsSkip | null;
+  /** Counts only. No channel ids, message ids, or tokens. */
+  channel_posts: {
+    live_embeds_today: number | null;
+    recap_posted: number | null;
+    recap_skipped: number | null;
+  };
 };
+
+const EMPTY_CHANNEL_POSTS: HealthReport["channel_posts"] = {
+  live_embeds_today: null,
+  recap_posted: null,
+  recap_skipped: null,
+};
+
+async function channelPostCounts(): Promise<HealthReport["channel_posts"]> {
+  const today = laDateString(new Date());
+  const live = await sql().one<{ count: number | string }>(
+    `SELECT count(*)::int AS count FROM live_embeds WHERE day = $1::date`,
+    [today],
+  );
+  const recap = await sql().one<{ posted: number | string; skipped: number | string }>(
+    `SELECT
+       count(*) FILTER (WHERE status = 'posted')::int AS posted,
+       count(*) FILTER (WHERE status = 'skipped')::int AS skipped
+     FROM summary_posts`,
+  );
+  return {
+    live_embeds_today: Number(live?.count ?? 0),
+    recap_posted: Number(recap?.posted ?? 0),
+    recap_skipped: Number(recap?.skipped ?? 0),
+  };
+}
 
 function envFlags(): Record<HealthEnvName, boolean> {
   const flags = {} as Record<HealthEnvName, boolean>;
@@ -82,6 +114,7 @@ export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
     commands: null,
     entry_point_handler: null,
     commands_skip,
+    channel_posts: EMPTY_CHANNEL_POSTS,
   };
   if (!flags.DATABASE_URL) return { ...empty, db_ok: false };
   try {
@@ -123,6 +156,12 @@ export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
     commands = null;
     entry_point_handler = null;
   }
+  let channel_posts = EMPTY_CHANNEL_POSTS;
+  try {
+    channel_posts = await channelPostCounts();
+  } catch {
+    channel_posts = EMPTY_CHANNEL_POSTS;
+  }
   return {
     env: flags,
     db_ok: true,
@@ -132,5 +171,6 @@ export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
     commands,
     entry_point_handler,
     commands_skip: skip,
+    channel_posts,
   };
 }

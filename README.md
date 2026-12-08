@@ -70,7 +70,7 @@ This repo does not deploy, publish the Discord app, or talk to a real server.
 - Put the age recipient in `content/recipient.pub`, encrypt the real batch, and commit only the ciphertext.
 - Set the env vars above on the Netlify site. `DATABASE_URL` is the Neon pooled connection string (`sslmode=require`). The site does not use Netlify Database.
 - Run `npm run register-commands` against the dummy guild once the bot token and test guild id are set.
-- Install the bot on that dummy server with Send Messages, Attach Files, and Embed Links.
+- Install the bot on that dummy server with permission integer `274877959168` (View Channel, Send Messages, Embed Links, Attach Files, and Send Messages in Threads). Read Message History is not part of that integer. See [docs/api.md](docs/api.md).
 - Confirm a preview deploy's `/api/health` shows the booleans. With the database URL and puzzle key set, `db_ok` is true and `content_imported` is above zero. Without the URL, `DATABASE_URL` and `db_ok` are false and the preview still deploys.
 
 ## Notice

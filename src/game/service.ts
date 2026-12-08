@@ -178,7 +178,24 @@ function sameGuess(mode: Mode, stored: string, incoming: string): boolean {
   return mode === "shakespeare" ? stored.toLowerCase() === incoming.toLowerCase() : stored === incoming;
 }
 
-async function submitOnce(input: GuessInput): Promise<GameView> {
+export type SubmittedGuess = {
+  view: GameView;
+  /** True on the guess that opens a game, and on the guess that finishes it. */
+  refreshLive: boolean;
+};
+
+async function submitted(
+  db: Sql,
+  game: GameRow,
+  entries: Entry[],
+  today: string,
+  playerId: string,
+  refreshLive: boolean,
+): Promise<SubmittedGuess> {
+  return { view: await viewFor(db, game, entries, today, playerId), refreshLive };
+}
+
+async function submitOnce(input: GuessInput): Promise<SubmittedGuess> {
   const now = input.now ?? new Date();
   const today = laDateString(now);
   const puzzle = await sql().one<PuzzleRow>(
@@ -213,12 +230,14 @@ async function submitOnce(input: GuessInput): Promise<GameView> {
     const entries: Entry[] = rows.map((row) => ({ index: row.index, guess: row.guess, feedback: asFeedback(row.feedback) }));
     if (game.status !== "open") {
       if (input.index < entries.length && sameGuess(input.mode, entries[input.index].guess, input.guess)) {
-        return viewFor(db, game, entries, today, input.playerId);
+        return submitted(db, game, entries, today, input.playerId, false);
       }
       throw new ApiError(409, "game_finished", "This game is already finished.");
     }
     if (input.index < entries.length) {
-      if (sameGuess(input.mode, entries[input.index].guess, input.guess)) return viewFor(db, game, entries, today, input.playerId);
+      if (sameGuess(input.mode, entries[input.index].guess, input.guess)) {
+        return submitted(db, game, entries, today, input.playerId, false);
+      }
       throw new ApiError(409, "bad_index", "That slot already has a different guess.");
     }
     if (input.index !== entries.length) throw new ApiError(409, "bad_index", "Guesses must use the next index.");
@@ -238,6 +257,7 @@ async function submitOnce(input: GuessInput): Promise<GameView> {
       JSON.stringify(applied.entry.feedback),
     ]);
     const next = [...entries, applied.entry];
+    const firstStart = entries.length === 0;
     if (applied.finished) {
       const outcome = scoreGame(input.mode, next, false);
       await db.all(
@@ -246,11 +266,11 @@ async function submitOnce(input: GuessInput): Promise<GameView> {
       );
       game = { ...game, status: outcome.status, box: outcome.box };
     }
-    return viewFor(db, game, next, today, input.playerId);
+    return submitted(db, game, next, today, input.playerId, firstStart || applied.finished);
   });
 }
 
-export async function submitGuess(input: GuessInput): Promise<GameView> {
+export async function submitGuess(input: GuessInput): Promise<SubmittedGuess> {
   try {
     return await submitOnce(input);
   } catch (error) {

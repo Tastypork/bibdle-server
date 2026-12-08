@@ -1,7 +1,8 @@
 import { noteLaunch, type PlayerRow } from "../auth/players.ts";
 import { ApiError } from "../errors.ts";
 import { sql } from "../db.ts";
-import { DiscordApi } from "../discord/api.ts";
+import { DiscordApi, DiscordHttpError, logDiscordFailure } from "../discord/api.ts";
+import { isDirectChannel } from "../discord/live.ts";
 import { env } from "../env.ts";
 import { laDateString } from "../time.ts";
 import { MODE_ORDER, parseMode, type Mode } from "../modes.ts";
@@ -14,15 +15,30 @@ export function isPng(bytes: Uint8Array): boolean {
   return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
 }
 
-export async function shareCard(player: PlayerRow, guildId: string, channelId: string, game: string, bytes: Uint8Array, now = new Date()) {
+export async function shareCard(
+  player: PlayerRow,
+  guildId: string,
+  channelId: string,
+  game: string,
+  bytes: Uint8Array,
+  now = new Date(),
+  channelType?: unknown,
+) {
+  if (isDirectChannel(channelType) || !guildId) return { share: "client" as const };
   if (bytes.byteLength > MAX_PNG) throw new ApiError(400, "invalid_guess", "Images must be 4 MB or smaller.");
   if (!isPng(bytes)) throw new ApiError(400, "invalid_guess", "The card must be a PNG.");
   if (!env("DISCORD_BOT_TOKEN")) throw new ApiError(500, "internal", "Something went wrong.");
   await noteLaunch(guildId, channelId);
   const text = await shareTextFor(player.id, game, now);
   const discord = new DiscordApi();
-  const message = await discord.uploadMessage(channelId, `Shared by ${player.display_name}\n${text}`, bytes, "bibdle.png");
-  return { message_id: message.id };
+  const credit = `Shared by ${player.display_name} (<@${player.discord_user_id}>)`;
+  const message = await discord.uploadMessage(channelId, `${credit}\n${text}`, bytes, "bibdle.png");
+  if (!message.ok) {
+    logDiscordFailure("share", message);
+    if (message.missingPermission) return { share: "client" as const };
+    throw new DiscordHttpError(message.status, message.code);
+  }
+  return { share: "bot" as const, message_id: message.id };
 }
 
 async function shareTextFor(playerId: string, game: string, now: Date): Promise<string> {

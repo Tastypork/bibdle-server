@@ -202,9 +202,11 @@ The puzzle's daily date is strictly before today's Los Angeles date, or the puzz
 
 ## Share
 
-`POST /api/share` is multipart. Fields: `guild_id`, `channel_id`, `game` (`classic` or the other slugs, or `day`), and `image` (PNG, max 4 MB).
+`POST /api/share` is multipart. Fields: `guild_id`, `channel_id`, `channel_type` (Discord channel type), `game` (`classic` or the other slugs, or `day`), and `image` (PNG, max 4 MB).
 
-Without `guild_id` the status is 400 and the code is `no_guild`. With a guild, the bot posts the card and spoiler-free share text. The response is `{ "message_id" }`.
+`channel_type` `1` (DM) or `3` (group DM) returns `{ "share": "client" }`. The bot does not post. There is no user install; Bibdle is a server install, and a DM has no bot post. Without `guild_id` and without one of those channel types, the status is 400 and the code is `no_guild`.
+
+In a server channel or thread, the bot posts the card image and the spoiler-free share text in that channel, under the app's name, with a line crediting the player. The response is `{ "share": "bot", "message_id" }`. The text has no answer, guess, prompt, or points. If Discord returns 50001 or 50013, the bot does not retry and the response is `{ "share": "client" }`. A thread is its own channel: the post goes to the thread id the client sends.
 
 ## Boards
 
@@ -248,7 +250,12 @@ Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display
     "step": "commands"
   },
   "entry_point_handler": 1,
-  "commands_skip": null
+  "commands_skip": null,
+  "channel_posts": {
+    "live_embeds_today": 1,
+    "recap_posted": 0,
+    "recap_skipped": 0
+  }
 }
 ```
 
@@ -260,10 +267,34 @@ Each env entry is only a boolean: whether that variable is set. Values, lengths,
 
 `commands` is the newest production command registration, or `null` when none is stored. `step` is `token` when the client-credentials request failed, `commands` when the guild PUT ran, and `entry_point` when that PUT succeeded but the entry-point upsert did not. `http_status` is that step's status: a token `401` means the client secret was rejected, and a commands `403` means the app is missing `applications.commands` and needs reinstalling. `entry_point_handler` is the handler value Discord returned for the single global entry-point command. `1` is `APP_HANDLER`. It is `null` when that upsert did not return a handler. The row is finished only when both the guild PUT and the entry-point upsert return a 2xx status. Until then, a later request retries at most once every five minutes. These fields do not include the client secret or the access token.
 
-`commands_skip` is why this request did not try to register: `not_production` when the Netlify deploy context is not `production`, `no_deploy_id` when that context is production but the deploy id is missing, and `missing_config` when `DISCORD_CLIENT_SECRET` or `DISCORD_TEST_GUILD_ID` is unset or the guild id is not numeric. It is `null` when registration may run. The field never includes secret values. The gate is `context.deploy.context` and `context.deploy.id` on the Netlify Functions handler ([Functions API reference](https://docs.netlify.com/build/functions/api/)). Deploy previews and branch deploys do not register commands.
+`commands_skip` is why this request did not try to register: `not_production` when the Netlify deploy context is not `production`, `no_deploy_id` when that context is production but the deploy id is missing, and `missing_config` when `DISCORD_CLIENT_SECRET` or `DISCORD_TEST_GUILD_ID` is unset or the guild id is not numeric. It is `null` when registration may run. The field never includes secret values. The gate is `context.deploy.context` and `context.deploy.id` on the Netlify Functions handler ([Functions API reference](https://docs.netlify.com/build/functions/api/)). Deploy previews and branch deploys do not register commands. After a failed attempt, the function instance remembers that deploy id and, until five minutes have passed, later requests return without opening a direct database connection or taking the command advisory lock.
+
+`channel_posts` is counts only: `live_embeds_today` is how many live embeds are stored for today's Pacific date, and `recap_posted` / `recap_skipped` count summary rows. The object has no channel ids, message ids, or tokens. When the database cannot be read, each count is `null`.
 
 Database routes other than health fail closed with 503 `db_not_configured` when `DATABASE_URL` is unset. Do not poll health on a timer. A configured database should wake only for real requests and the midnight close-out.
 
 ## Discord
 
-`POST /api/interactions` verifies the request signature before it touches the database. A missing or invalid signature is plain text `invalid request signature` with status 401. A valid ping is `{ "type": 1 }`. `/start` and the primary entry-point command answer `{ "type": 12 }` (`LAUNCH_ACTIVITY`). `/scoreboard` and `/leaderboard` are deferred (`type` 5) and finished with a webhook follow-up. If `DATABASE_URL` is unset, a verified command returns 503 `db_not_configured` instead of deferring.
+`POST /api/interactions` verifies the request signature before it touches the database. A missing or invalid signature is plain text `invalid request signature` with status 401. A valid ping is `{ "type": 1 }`. `/start` and the primary entry-point command answer `{ "type": 12 }` (`LAUNCH_ACTIVITY`) before any channel post. The Play button (`custom_id` `bibdle_play`) answers `{ "type": 12 }` the same way, before the database is opened. `/scoreboard` and `/leaderboard` are deferred (`type` 5) and finished with a webhook follow-up. If `DATABASE_URL` is unset, a verified command returns 503 `db_not_configured` instead of deferring. The Play button still answers `{ "type": 12 }`.
+
+The bot posts with `DISCORD_BOT_TOKEN` under the app's name. There is no separate launch message. On a server channel's first launch of the Pacific day, from `/start` or the entry point, the bot posts one live embed in that channel. A thread is its own launch channel: the embed is keyed by guild, thread id, and Pacific date (`live_embeds.day`), and `puzzle_number` is stored on that row. A later launch the same day edits that message. A launch after midnight creates a new row and does not edit yesterday's message. If the edit returns HTTP 404 or Discord code 10008, the bot posts a new message and stores the new id. Edits are debounced per guild, channel, and Pacific day, and run on a player's first guess of a game and when that game finishes. The embed lists players who have finished at least one game today, with a Discord mention, display name, five boxes, and an in-progress marker. It has one Play button. It never includes answers, guesses, prompt text, or points. A DM or group DM gets no embed and no other bot post.
+
+The daily recap is posted by the close-out, shortly after 00:00 Pacific, in the guild's most recently launched channel or thread (`guilds.last_launch_channel_id`). If that post returns 50001, 50013, 404, or code 10003, it tries `previous_launch_channel_id` once. If that fails too, the day is recorded as skipped. A guild with nobody finished is skipped and nothing is posted. `summary_posts` is claimed before the post, so the 07:00 and 08:00 UTC runs and a retry cannot post the recap twice. The recap includes the same Play button. Yesterday's answers are included there, because the day is over. Points are not.
+
+When a launch has an interaction token and the bot post returns 50001 or 50013, the handler sends one interaction follow-up and does not retry the channel post. Share uses `{ "share": "client" }` instead, because that request has no interaction token. Discord 429 responses wait for `Retry-After` or `retry_after` (seconds), with at most three attempts and a five-second cap on one wait. Logs from these calls are the status code, the Discord error code, and whether a message id was present. They do not include the bot token, the interaction token, the Authorization header, the request, the response, or the error body.
+
+## Bot permissions
+
+The install integer for this flow is `274877959168`. That is the 52224 base plus Send Messages in Threads:
+
+| Permission | Bit | Value |
+| --- | --- | --- |
+| View Channel | `1 << 10` | 1024 |
+| Send Messages | `1 << 11` | 2048 |
+| Embed Links | `1 << 14` | 16384 |
+| Attach Files | `1 << 15` | 32768 |
+| Send Messages in Threads | `1 << 38` | 274877906944 |
+
+52224 is the first four. Read Message History (`1 << 16`, 65536) is not included. [Get Channel Message](https://github.com/discord/discord-api-docs/blob/main/developers/resources/message.mdx) requires View Channel and Read Message History. This flow does not call it. [Edit Message](https://github.com/discord/discord-api-docs/blob/main/developers/resources/message.mdx) edits `content`, `embeds`, `flags`, and `components` when the bot is the author, by message id. [Create Message](https://github.com/discord/discord-api-docs/blob/main/developers/resources/message.mdx) requires Send Messages in a guild channel. The same page says a reply requires Read Message History. These posts are not replies. Buttons are `components` on that create. Embed Links is the permission whose description is that links are auto-embedded ([Permissions](https://github.com/discord/discord-api-docs/blob/main/developers/topics/permissions.mdx)). Attach Files is required for the result-card upload. In a thread, Send Messages is not inherited; Send Messages in Threads is required ([Threads](https://github.com/discord/discord-api-docs/blob/main/developers/topics/threads.mdx)). 52224 alone is enough for a normal text channel. It is not enough for a thread. `274877959168` covers both.
+
+A design note named `274877958368`. That integer is Send Messages, Embed Links, Attach Files, Send Messages in Threads, Manage Server, Add Reactions, and View Audit Log. It does not include View Channel. Denying View Channel implicitly denies the other channel permissions ([Permissions](https://github.com/discord/discord-api-docs/blob/main/developers/topics/permissions.mdx)). The install integer above keeps View Channel.

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { afterEach, describe, it } from "node:test";
+import pg from "pg";
 import { handleRequest } from "../src/api/router.ts";
 import { slashCommands } from "../src/discord/commands.ts";
 import { DISCORD_APPLICATION_ID } from "../src/discord/constants.ts";
@@ -330,6 +331,57 @@ describe("production command registration", () => {
     const missingGuild = await api("GET", "/api/health", { deploy: production("deploy-missing") });
     assert.equal(missingGuild.json?.commands_skip, "missing_config");
     assert.equal(missingGuild.text.includes(SECRET), false);
+  });
+
+  it("does not open a direct connection or take the advisory lock while a retry is waiting", async () => {
+    rememberEnv();
+    process.env.DISCORD_CLIENT_SECRET = SECRET;
+    process.env.DISCORD_TEST_GUILD_ID = GUILD;
+    delete process.env.DISCORD_API_BASE;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: ACCESS }), { status: 200 });
+      if (method === "PUT") return new Response("{}", { status: 403 });
+      return new Response("{}", { status: 500 });
+    }) as typeof fetch;
+    const gate = production("deploy-throttle");
+    const start = new Date("2026-12-08T12:00:00.000Z");
+    const OriginalClient = pg.Client;
+    let constructed = 0;
+    let locks = 0;
+    class CountingClient extends OriginalClient {
+      constructor(config?: pg.ClientConfig) {
+        super(config);
+        constructed += 1;
+      }
+    }
+    const query = OriginalClient.prototype.query as (...args: unknown[]) => unknown;
+    OriginalClient.prototype.query = function querySpy(this: pg.Client, ...args: unknown[]) {
+      const first = args[0];
+      const text =
+        typeof first === "string"
+          ? first
+          : first && typeof first === "object" && "text" in first
+            ? String((first as { text?: unknown }).text ?? "")
+            : "";
+      if (text.includes("pg_advisory_lock") && !text.includes("pg_advisory_unlock")) locks += 1;
+      return query.apply(this, args);
+    } as typeof OriginalClient.prototype.query;
+    try {
+      await ensureCommandsRegistered(gate, { now: start });
+      pg.Client = CountingClient as typeof pg.Client;
+      constructed = 0;
+      locks = 0;
+      await ensureCommandsRegistered(gate, { now: new Date(start.getTime() + 60_000) });
+      assert.equal(constructed, 0);
+      assert.equal(locks, 0);
+    } finally {
+      pg.Client = OriginalClient;
+      OriginalClient.prototype.query = query as typeof OriginalClient.prototype.query;
+      globalThis.fetch = originalFetch;
+    }
   });
 });
 

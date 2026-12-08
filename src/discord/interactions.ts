@@ -10,7 +10,7 @@ import { boxEmoji, MODE_LABEL, MODE_ORDER, parseMode } from "../modes.ts";
 import { addDays, laDateString } from "../time.ts";
 import { DiscordApi, type DiscordUser } from "./api.ts";
 import { optionValue, type CommandOption } from "./commands.ts";
-import { refreshLiveEmbed } from "./live.ts";
+import { isDirectChannel, refreshLiveEmbed } from "./live.ts";
 import { verifyDiscordRequest } from "./verify.ts";
 
 type Interaction = {
@@ -18,14 +18,19 @@ type Interaction = {
   token?: string;
   guild_id?: string;
   channel_id?: string;
+  channel?: { id?: string; type?: number };
   member?: { nick?: string | null; user?: DiscordUser };
   user?: DiscordUser;
-  data?: { name?: string; type?: number; options?: CommandOption[] };
+  data?: { name?: string; type?: number; custom_id?: string; options?: CommandOption[] };
 };
 
 function isLaunch(interaction: Interaction): boolean {
   if (interaction.type !== 2 || !interaction.token) return false;
   return interaction.data?.name === "start" || interaction.data?.type === 4;
+}
+
+function isPlayButton(interaction: Interaction): boolean {
+  return interaction.type === 3 && interaction.data?.custom_id === "bibdle_play";
 }
 
 export async function handleInteraction(
@@ -44,6 +49,7 @@ export async function handleInteraction(
     return text("invalid request signature", 401);
   }
   if (interaction.type === 1) return json({ type: 1 });
+  if (isPlayButton(interaction)) return json({ type: 12 });
   const configuredUrl = databaseUrl();
   if (!configuredUrl) throw new DbNotConfiguredError();
   postgresConfig(configuredUrl);
@@ -78,12 +84,13 @@ async function launchSideEffects(interaction: Interaction, deploy?: DeployGate):
   const player = await upsertPlayer(user.id, display, avatar);
   const guildId = interaction.guild_id;
   const channelId = interaction.channel_id;
-  if (guildId) {
+  const direct = isDirectChannel(interaction.channel?.type);
+  if (guildId && !direct) {
     await noteLaunch(guildId, channelId);
     await ensureMembership(guildId, player.id);
   }
-  if (guildId && channelId && env("DISCORD_BOT_TOKEN")) {
-    await refreshLiveEmbed(guildId, channelId).catch((error) => {
+  if (guildId && channelId && !direct && env("DISCORD_BOT_TOKEN")) {
+    await refreshLiveEmbed(guildId, channelId, { interactionToken: interaction.token }).catch((error) => {
       console.error(error instanceof Error ? error.name : "embed");
     });
   }
@@ -106,8 +113,8 @@ async function commandBody(interaction: Interaction, deploy?: DeployGate): Promi
   const name = interaction.data?.name;
 
   if (name === "start") {
-    if (guildId && channelId && env("DISCORD_BOT_TOKEN")) {
-      await refreshLiveEmbed(guildId, channelId).catch((error) => {
+    if (guildId && channelId && !isDirectChannel(interaction.channel?.type) && env("DISCORD_BOT_TOKEN")) {
+      await refreshLiveEmbed(guildId, channelId, { interactionToken: interaction.token }).catch((error) => {
         console.error(error instanceof Error ? error.name : "embed");
       });
     }

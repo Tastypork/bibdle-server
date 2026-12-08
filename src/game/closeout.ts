@@ -1,6 +1,7 @@
 import { sql, tx } from "../db.ts";
 import { env } from "../env.ts";
-import { DiscordApi } from "../discord/api.ts";
+import { DiscordApi, DiscordHttpError, logDiscordFailure } from "../discord/api.ts";
+import { playButtonRow } from "../discord/live.ts";
 import { ensureImported } from "../content/import.ts";
 import { MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import { laDateString, laHour } from "../time.ts";
@@ -78,30 +79,47 @@ async function postDueSummaries(today: string): Promise<number> {
   let posted = 0;
   for (const day of days) {
     for (const guild of guilds) {
-      const existing = await sql().one(`SELECT 1 AS ok FROM summary_posts WHERE guild_id = $1 AND day = $2`, [
-        guild.guild_id,
-        day.day,
-      ]);
-      if (existing) continue;
       const board = await scoreboard(guild.guild_id, "today", atLaNoon(day.day));
       if (board.rows.length === 0) {
         await sql().all(
-          `INSERT INTO summary_posts (guild_id, day, status) VALUES ($1, $2, 'skipped') ON CONFLICT DO NOTHING`,
-          [guild.guild_id, day.day],
+          `INSERT INTO summary_posts (guild_id, day, puzzle_number, status)
+           VALUES ($1, $2, $3, 'skipped')
+           ON CONFLICT (guild_id, day) DO NOTHING`,
+          [guild.guild_id, day.day, board.puzzle_number],
         );
         continue;
       }
-      const text = await summaryBody(guild.guild_id, day.day, board.rows, board.puzzle_number);
-      const channel = guild.last_launch_channel_id;
-      const previous = guild.previous_launch_channel_id;
-      const messageId = await postSummary(channel, previous, text);
-      if (!messageId) continue;
-      await sql().all(
-        `INSERT INTO summary_posts (guild_id, day, channel_id, message_id, status)
-         VALUES ($1, $2, $3, $4, 'posted') ON CONFLICT DO NOTHING`,
-        [guild.guild_id, day.day, channel, messageId],
+      const claimed = await sql().one(
+        `INSERT INTO summary_posts (guild_id, day, puzzle_number, status)
+         VALUES ($1, $2, $3, 'claimed')
+         ON CONFLICT (guild_id, day) DO NOTHING
+         RETURNING guild_id`,
+        [guild.guild_id, day.day, board.puzzle_number],
       );
-      posted += 1;
+      if (!claimed) continue;
+      const text = await summaryBody(guild.guild_id, day.day, board.rows, board.puzzle_number);
+      const postedTo = await postSummary(guild.last_launch_channel_id, guild.previous_launch_channel_id, text);
+      if (postedTo.messageId) {
+        await sql().all(
+          `UPDATE summary_posts
+           SET status = 'posted', channel_id = $3, message_id = $4, puzzle_number = $5, posted_at = now()
+           WHERE guild_id = $1 AND day = $2`,
+          [guild.guild_id, day.day, postedTo.channelId, postedTo.messageId, board.puzzle_number],
+        );
+        posted += 1;
+        continue;
+      }
+      if (postedTo.denied) {
+        await sql().all(
+          `UPDATE summary_posts SET status = 'skipped', puzzle_number = $3 WHERE guild_id = $1 AND day = $2 AND status = 'claimed'`,
+          [guild.guild_id, day.day, board.puzzle_number],
+        );
+        continue;
+      }
+      await sql().all(`DELETE FROM summary_posts WHERE guild_id = $1 AND day = $2 AND status = 'claimed'`, [
+        guild.guild_id,
+        day.day,
+      ]);
     }
   }
   return posted;
@@ -156,17 +174,34 @@ function clip(text: string): string {
   return `${text.slice(0, 1850)}\n…`;
 }
 
-async function postSummary(channel: string | null, previous: string | null, content: string): Promise<string | undefined> {
-  if (!env("DISCORD_BOT_TOKEN")) return undefined;
+async function postSummary(
+  channel: string | null,
+  previous: string | null,
+  content: string,
+): Promise<{ messageId?: string; channelId?: string; denied: boolean }> {
+  if (!env("DISCORD_BOT_TOKEN")) return { denied: false };
   const discord = new DiscordApi();
+  const payload = { content, components: [playButtonRow()] };
+  const tried = new Set<string>();
+  let denied = false;
   for (const target of [channel, previous]) {
-    if (!target) continue;
+    if (!target || tried.has(target)) continue;
+    tried.add(target);
     try {
-      const message = await discord.createMessage(target, { content });
-      return message.id;
+      const message = await discord.createMessage(target, payload);
+      if (message.ok) return { messageId: message.id, channelId: target, denied: false };
+      logDiscordFailure("recap", message);
+      if (message.missingPermission || message.status === 404 || message.code === 10003) {
+        denied = true;
+        continue;
+      }
+      return { denied: false };
     } catch (error) {
-      console.error("summary post failed", error instanceof Error ? error.message : "unknown");
+      const status = error instanceof DiscordHttpError ? error.status : 0;
+      const code = error instanceof DiscordHttpError ? error.code : undefined;
+      logDiscordFailure("recap", { status, code });
+      return { denied: false };
     }
   }
-  return undefined;
+  return { denied };
 }
