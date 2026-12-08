@@ -27,7 +27,21 @@ type Person = {
   prominence: number;
   supportable: boolean;
   label?: string;
+  /** Where this fixture keeps Role, Tribe, and Era. Omitted means the census row leaves them empty. */
+  traitsOn?: "nested" | "top" | "role-string";
 };
+
+/** Guess-list people who are not Classic answers. Traits live on the census row, not on a puzzle. */
+export const OUT_OF_POOL = [
+  { id: "dinah", name: "Dinah Fixture", gender: "Female" as const, firstBook: "Genesis", testament: "Old" as const, roles: ["Other"], tribe: "Hebrew", era: "Patriarchs", traitsOn: "nested" as const },
+  { id: "jesus-1", name: "Jesus Fixture", gender: "Male" as const, firstBook: "Matthew", testament: "New" as const, roles: ["Messiah"], tribe: "Galilaean", era: "Life of Jesus", traitsOn: "nested" as const },
+  { id: "jacob-1", name: "Jacob Fixture", gender: "Male" as const, firstBook: "Genesis", testament: "Old" as const, roles: ["Patriarch"], tribe: "Hebrew", era: "Patriarchs", traitsOn: "nested" as const },
+  { id: "david", name: "David Fixture", gender: "Male" as const, firstBook: "Ruth", testament: "Old" as const, roles: ["King"], tribe: "Judah", era: "United kingdom", traitsOn: "nested" as const },
+  { id: "aaron", name: "Aaron Fixture", gender: "Male" as const, firstBook: "Exodus", testament: "Old" as const, roles: ["Priest"], tribe: "Levi", era: "Exodus and wilderness", traitsOn: "top" as const },
+  { id: "abraham", name: "Abraham Fixture", gender: "Male" as const, firstBook: "Genesis", testament: "Old" as const, roles: ["Patriarch"], tribe: "Hebrew", era: "Patriarchs", traitsOn: "nested" as const },
+  { id: "solomon", name: "Solomon Fixture", gender: "Male" as const, firstBook: "2 Samuel", testament: "Old" as const, roles: ["King"], tribe: "Judah", era: "United kingdom", traitsOn: "nested" as const },
+  { id: "saul", name: "Saul Fixture", gender: "Male" as const, firstBook: "1 Samuel", testament: "Old" as const, roles: ["King"], tribe: "Benjamin", era: "United kingdom", traitsOn: "role-string" as const },
+];
 
 const people: Person[] = [
   { id: ANSWER_ID, name: ANSWER_NAME, aliases: ["Zed"], gender: "Male", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: ["Prophet"], tribe: "Judah", era: "Patriarchs", prominence: 1, supportable: true },
@@ -39,6 +53,22 @@ const people: Person[] = [
   { id: "poolia-1", name: "Poolia Fixture", aliases: [], gender: "Female", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: ["Mother"], tribe: "Judah", era: "Patriarchs", prominence: 3, supportable: true },
   { id: "ada-elder", name: "Ada", aliases: ["Adah"], gender: "Female", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: [], tribe: "", era: "", prominence: 3, supportable: false, label: "Ada, the elder" },
   { id: "ada-younger", name: "Ada", aliases: ["Adah"], gender: "Male", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: [], tribe: "", era: "", prominence: 3, supportable: false, label: "Ada, the younger" },
+  { id: "abner-1", name: "Abner Fixture", aliases: [], gender: "Male", firstRef: "1 Samuel 1:1", firstBook: "1 Samuel", testament: "Old", roles: ["Warrior"], tribe: "Benjamin", era: "United kingdom", prominence: 2, supportable: true },
+  ...OUT_OF_POOL.map((person) => ({
+    id: person.id,
+    name: person.name,
+    aliases: [] as string[],
+    gender: person.gender,
+    firstRef: `${person.firstBook} 1:1`,
+    firstBook: person.firstBook,
+    testament: person.testament,
+    roles: [...person.roles],
+    tribe: person.tribe,
+    era: person.era,
+    prominence: 3,
+    supportable: false,
+    traitsOn: person.traitsOn,
+  })),
 ];
 
 function words(text: string): number {
@@ -46,7 +76,7 @@ function words(text: string): number {
 }
 
 function censusOf(person: Person, unlabeled: boolean) {
-  return {
+  const row: Record<string, unknown> = {
     id: person.id,
     name: person.name,
     aliases: person.aliases,
@@ -62,6 +92,18 @@ function censusOf(person: Person, unlabeled: boolean) {
     classic_supportable_v2: person.supportable,
     ...(person.label && !unlabeled ? { label: person.label, label_ref: person.firstRef } : {}),
   };
+  const traits = {
+    gender: person.gender,
+    testament: person.testament,
+    first_book: person.firstBook,
+    first_ref: person.firstRef,
+    tribe_or_nation: person.tribe,
+    era: person.era,
+  };
+  if (person.traitsOn === "nested") row.traits = { ...traits, roles: person.roles };
+  if (person.traitsOn === "top") Object.assign(row, traits, { roles: person.roles });
+  if (person.traitsOn === "role-string") row.traits = { ...traits, role: person.roles[0] };
+  return row;
 }
 
 function classicPuzzle(id: string, person: Person, practiceSeed: boolean) {
@@ -100,6 +142,8 @@ export type CorpusOptions = {
   scripture?: "ok" | "mismatch" | "apostrophe" | "psalm-title";
   scheduleSeed?: boolean;
   disputedClassic?: boolean;
+  /** Classic answer scheduled for today. Defaults to the Zedek fixture. */
+  classicToday?: string;
 };
 
 export function buildCorpus(options: CorpusOptions = {}): { today: string; files: ModeFile[] } {
@@ -158,7 +202,14 @@ export function buildCorpus(options: CorpusOptions = {}): { today: string; files
       const id = `${mode}-${date}`;
       const number = 1000 + index;
       if (mode === "classic") {
-        const person = date === today ? byId.get(ANSWER_ID)! : date === yesterday ? byId.get("nilo-1")! : index % 5 === 0 ? byId.get(ANSWER_ID)! : byId.get("pim-1")!;
+        const todayId = date === today && options.classicToday ? options.classicToday : date === today ? ANSWER_ID : "";
+        const person = todayId
+          ? byId.get(todayId)!
+          : date === yesterday
+            ? byId.get("nilo-1")!
+            : index % 5 === 0
+              ? byId.get(ANSWER_ID)!
+              : byId.get("pim-1")!;
         puzzles.push(classicPuzzle(id, person, false));
       } else if (mode === "quote") {
         puzzles.push({
@@ -206,9 +257,12 @@ export function buildCorpus(options: CorpusOptions = {}): { today: string; files
     });
     const seedId = `seed-${mode}`;
     const poolId = `pool-${mode}`;
+    const seedIds = [seedId];
     if (mode === "classic") {
       puzzles.push(classicPuzzle(seedId, byId.get("seedra-1")!, true));
       puzzles.push(classicPuzzle(poolId, byId.get("poolia-1")!, false));
+      puzzles.push(classicPuzzle("seed-abner", byId.get("abner-1")!, true));
+      seedIds.push("seed-abner");
     } else if (mode === "quote") {
       puzzles.push({ id: seedId, ref: "Genesis 1:2", book: "Genesis", chapter: 1, text: VERSE_TWO, word_count: words(VERSE_TWO), speaker_id: "nilo-1", speaker_name: "Nilo Fixture", speaker_named_ref: "Exodus 1:1", first_letter: "N", practice_seed: true });
       puzzles.push({ id: poolId, ref: "Genesis 1:2", book: "Genesis", chapter: 1, text: VERSE_TWO, word_count: words(VERSE_TWO), speaker_id: "pim-1", speaker_name: "Pim Fixture", speaker_named_ref: "Matthew 1:1", first_letter: "P", practice_seed: false });
@@ -245,7 +299,6 @@ export function buildCorpus(options: CorpusOptions = {}): { today: string; files
       puzzles.push(extra(seedId, true));
       puzzles.push(extra(poolId, false));
     }
-    const seedIds = [seedId];
     if (options.scheduleSeed && mode === "classic") {
       const todayPuzzle = puzzles.find((puzzle) => (puzzle as { id: string }).id === `classic-${today}`) as { practice_seed: boolean };
       todayPuzzle.practice_seed = true;

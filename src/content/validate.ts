@@ -116,6 +116,55 @@ function canonicalTestament(value: string): "Old" | "New" | undefined {
   return undefined;
 }
 
+/** A blank, unknown, or disputed string is not a settled Classic trait. */
+function settledString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || /^(unknown|disputed)$/i.test(trimmed)) return null;
+  return trimmed;
+}
+
+function readRoleList(value: unknown): string[] | null {
+  const items = typeof value === "string" ? [value] : value;
+  if (!Array.isArray(items) || items.some((item) => typeof item !== "string")) return null;
+  const roles = items
+    .map((item) => settledString(item))
+    .filter((item): item is string => Boolean(item))
+    .map((item) => canonicalRole(item) ?? item);
+  return roles.length > 0 ? roles : null;
+}
+
+/**
+ * Copy Role, Tribe, and Era from a census row or a character record onto that
+ * person. Classic puzzle traits are not the only source: any guess-list id can
+ * be guessed, including people who are not Classic answers. Fields may sit on
+ * the row or under `traits` (the same object a Classic puzzle uses). A shape
+ * this does not understand is left unset, which is the gray "Not stated" tile.
+ */
+function applyRecordTraits(base: CharacterDraft, raw: Record<string, unknown>): void {
+  const layers: Record<string, unknown>[] = [raw];
+  if (isObject(raw.traits)) layers.push(raw.traits);
+  for (const layer of layers) {
+    const roles = readRoleList(layer.roles ?? layer.role);
+    if (roles) base.roles = roles;
+    const tribe = settledString(layer.tribe_or_nation ?? layer.tribe ?? layer.people);
+    if (tribe) base.tribe = tribe;
+    const era = settledString(layer.era);
+    if (era) base.era = canonicalEra(era) ?? era;
+    if (typeof layer.testament === "string") {
+      const testament = canonicalTestament(layer.testament);
+      if (testament) base.testament = testament;
+    }
+    if (typeof layer.first_book === "string" && layer.first_book.trim()) {
+      base.firstBook = findBook(layer.first_book)?.name ?? layer.first_book.trim();
+    }
+    if (typeof layer.gender === "string") {
+      const gender = canonicalGender(layer.gender);
+      if (gender) base.gender = gender;
+    }
+  }
+}
+
 function asKjv(value: unknown, problems: string[]): Kjv | undefined {
   if (!isObject(value)) {
     problems.push("kjv.json must be an object");
@@ -301,7 +350,7 @@ export function validateContent(files: ModeFile[], options: { today: string; min
     const testament = typeof raw.testament === "string" ? canonicalTestament(raw.testament) ?? book?.testament ?? null : book?.testament ?? null;
     if (!testament) problems.push(`${id} needs a testament or a first reference`);
     const gender = typeof raw.gender === "string" ? canonicalGender(raw.gender) : undefined;
-    characters.set(id, {
+    const draft: CharacterDraft = {
       id,
       name,
       aliases,
@@ -309,13 +358,15 @@ export function validateContent(files: ModeFile[], options: { today: string; min
       labelRef: censusLabelRef(raw),
       testament,
       firstBook: book?.name ?? null,
-      roles: Array.isArray(raw.roles) ? stringList(raw.roles, `${id} roles`, problems) : null,
-      tribe: typeof raw.tribe_or_nation === "string" ? raw.tribe_or_nation : null,
-      era: typeof raw.era === "string" ? raw.era : null,
+      roles: null,
+      tribe: null,
+      era: null,
       gender: gender ?? null,
       classicSupportable: raw.classic_supportable_v2 !== false,
       disputed: raw.disputed === true,
-    });
+    };
+    applyRecordTraits(draft, raw);
+    characters.set(id, draft);
   }
 
   for (const raw of characterRecords) {
@@ -343,13 +394,8 @@ export function validateContent(files: ModeFile[], options: { today: string; min
     if (Array.isArray(raw.aliases)) base.aliases = stringList(raw.aliases, `${raw.id} aliases`, problems);
     if ("label" in raw || "same_name_label" in raw) base.sameNameLabel = censusLabel(raw);
     if ("label_ref" in raw) base.labelRef = censusLabelRef(raw);
-    if (typeof raw.testament === "string") base.testament = canonicalTestament(raw.testament) ?? base.testament;
-    if (typeof raw.first_book === "string") base.firstBook = findBook(raw.first_book)?.name ?? raw.first_book;
-    if (Array.isArray(raw.roles)) base.roles = stringList(raw.roles, `${raw.id} roles`, problems);
-    if (typeof raw.tribe_or_nation === "string") base.tribe = raw.tribe_or_nation;
-    if (typeof raw.era === "string") base.era = raw.era;
-    if (typeof raw.gender === "string") base.gender = canonicalGender(raw.gender) ?? base.gender;
     if (raw.disputed === true) base.disputed = true;
+    applyRecordTraits(base, raw);
     characters.set(raw.id, base);
   }
 
@@ -611,6 +657,8 @@ function readClassic(
   if (!character || !traits || !era || !testament || !gender || !firstBook || canonicalRoles.some((role) => !role)) {
     return undefined;
   }
+  // The puzzle is this answer's canonical trait set. Everyone else keeps the
+  // traits copied from their own census or character record above.
   character.roles = canonicalRoles.filter((role): role is string => Boolean(role));
   character.tribe = tribe;
   character.era = era;

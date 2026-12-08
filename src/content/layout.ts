@@ -106,7 +106,7 @@ export function partsFromModeFiles(files: ModeFile[]): ContentParts {
     verse: puzzles("verse"),
     scriptureOrShakespeare: puzzles("shakespeare"),
     schedule: { schedule, practice_seed: practiceSeed },
-    census: shared?.census ?? [],
+    census: bundledCensus(files),
     kjv: shared?.kjv,
     shakespeare: typeof bard?.shakespeare === "string" ? bard.shakespeare : "",
   };
@@ -124,13 +124,31 @@ function puzzleArray(value: unknown): unknown[] {
 }
 
 function censusArray(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
+  return splitCensus(value).census;
+}
+
+/** Census rows, plus trait records when they travel beside the census instead of on it. */
+export function splitCensus(value: unknown): { census: unknown[]; characters: unknown[] } {
+  if (Array.isArray(value)) return { census: value, characters: [] };
   const record = asRecord(value);
-  if (!record) return [];
-  for (const key of ["census", "characters", "people"]) {
-    if (Array.isArray(record[key])) return record[key] as unknown[];
-  }
-  return [];
+  if (!record) return { census: [], characters: [] };
+  const census = Array.isArray(record.census)
+    ? (record.census as unknown[])
+    : Array.isArray(record.people)
+      ? (record.people as unknown[])
+      : Array.isArray(record.characters)
+        ? (record.characters as unknown[])
+        : [];
+  const characters =
+    Array.isArray(record.characters) && record.characters !== census ? (record.characters as unknown[]) : [];
+  return { census, characters };
+}
+
+function bundledCensus(files: ModeFile[]): unknown {
+  const census = files.find((file) => file.census !== undefined)?.census ?? [];
+  const characters = files.find((file) => Array.isArray(file.characters) && file.characters.length > 0)?.characters;
+  if (!characters) return census;
+  return { census: censusArray(census), characters };
 }
 
 export function modeFilesFromParts(parts: ContentParts): ModeFile[] {
@@ -151,6 +169,7 @@ export function modeFilesFromParts(parts: ContentParts): ModeFile[] {
     verse: parts.verse,
     shakespeare: parts.scriptureOrShakespeare,
   };
+  const census = splitCensus(parts.census);
   return modes.map((mode) => {
     const slug = mode === "shakespeare" ? "scripture-or-shakespeare" : mode;
     const listed = practiceSeed[slug] ?? practiceSeed[mode] ?? practiceSeed[mode === "shakespeare" ? "sss" : slug];
@@ -164,7 +183,8 @@ export function modeFilesFromParts(parts: ContentParts): ModeFile[] {
       puzzles: puzzleArray(puzzles[mode]),
       schedule: modeRows,
       seed_ids: [...new Set([...fromList, ...flagged])],
-      census: censusArray(parts.census),
+      census: census.census,
+      ...(mode === "classic" && census.characters.length > 0 ? { characters: census.characters } : {}),
       kjv: parts.kjv,
       ...(mode === "shakespeare" ? { shakespeare: parts.shakespeare } : {}),
     };

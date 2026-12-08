@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { sql } from "../src/db.ts";
 import { eligibleIds } from "../src/game/practice.ts";
-import { readToken } from "../src/auth/tokens.ts";
+import { practiceToken, readToken } from "../src/auth/tokens.ts";
+import { classicTiles } from "../src/game/feedback.ts";
 import { addDays } from "../src/time.ts";
-import { ANSWER_ID, ANSWER_NAME, loadCorpus } from "./corpus.ts";
+import { ANSWER_ID, ANSWER_NAME, OUT_OF_POOL, loadCorpus } from "./corpus.ts";
 import { handleRequest } from "../src/api/router.ts";
 import { api, assertNoHidden, signIn, useDatabase } from "./harness.ts";
 
@@ -239,5 +240,141 @@ describe("guess list delivery", () => {
       assert.equal("practice_seed" in entry, false);
       assert.equal("traits" in entry, false);
     }
+  });
+});
+
+type ClassicTile = { value?: string; color?: string; arrow?: string; not_stated?: boolean };
+
+function classicFeedback(json: Record<string, unknown> | undefined): Record<string, ClassicTile> {
+  const entries = json?.entries as Array<{ feedback: { traits?: Record<string, ClassicTile> } }> | undefined;
+  return entries?.[0]?.feedback.traits ?? {};
+}
+
+describe("out-of-pool Classic traits", () => {
+  const abnerAnswer = {
+    testament: "Old",
+    firstBook: "1 Samuel",
+    roles: ["Warrior"],
+    tribe: "Benjamin",
+    era: "United kingdom",
+    gender: "Male",
+  };
+
+  it("gives Dinah her own tiles in practice and in the daily game", async () => {
+    await loadCorpus({ classicToday: "abner-1" });
+    const practice = await api("POST", "/api/practice/classic/guess", {
+      body: { practice_id: practiceToken("classic", "seed-abner"), entries: [], guess: "dinah" },
+    });
+    assert.equal(practice.status, 200, practice.text);
+    assert.equal(practice.text.includes("Abner Fixture"), false);
+    assert.equal(practice.text.includes("FAKE-DESCRIPTION-SENTINEL"), false);
+    assert.equal(practice.json?.reveal, undefined);
+    const practiced = classicFeedback(practice.json);
+    assert.equal(practiced.testament?.color, "green");
+    assert.equal(practiced.testament?.value, "Old");
+    assert.equal(practiced.book?.color, "gray");
+    assert.equal(practiced.book?.value, "Genesis");
+    assert.equal(practiced.role?.color, "gray");
+    assert.equal(practiced.role?.value, "Other");
+    assert.equal(practiced.role?.not_stated, undefined);
+    assert.equal(practiced.people?.color, "gray");
+    assert.equal(practiced.people?.value, "Hebrew");
+    assert.equal(practiced.people?.not_stated, undefined);
+    assert.equal(practiced.era?.color, "gray");
+    assert.equal(practiced.era?.arrow, "down");
+    assert.equal(practiced.era?.value, "Patriarchs");
+    assert.equal(practiced.era?.not_stated, undefined);
+    assert.equal(practiced.gender?.color, "gray");
+    assert.equal(practiced.gender?.value, "Female");
+
+    for (const person of OUT_OF_POOL) {
+      const response = await api("POST", "/api/practice/classic/guess", {
+        body: { practice_id: practiceToken("classic", "seed-abner"), entries: [], guess: person.id },
+      });
+      assert.equal(response.status, 200, response.text);
+      const tiles = classicFeedback(response.json);
+      assert.equal(tiles.role?.not_stated, undefined, person.id);
+      assert.equal(tiles.people?.not_stated, undefined, person.id);
+      assert.equal(tiles.era?.not_stated, undefined, person.id);
+      assert.equal(tiles.role?.value, person.roles[0], person.id);
+      assert.equal(tiles.people?.value, person.tribe, person.id);
+      assert.equal(tiles.era?.value, person.era, person.id);
+      assert.equal(response.text.includes("Abner Fixture"), false);
+    }
+
+    const { token } = await signIn("user-out-of-pool");
+    const daily = await api("POST", "/api/game/classic/guess", {
+      token,
+      guild: "111",
+      body: { index: 0, guess_id: "dinah" },
+    });
+    assert.equal(daily.status, 200, daily.text);
+    assert.equal(daily.text.includes("Abner Fixture"), false);
+    assert.equal(daily.json?.reveal, undefined);
+    const dailyTiles = classicFeedback(daily.json);
+    assert.equal(dailyTiles.role?.value, "Other");
+    assert.equal(dailyTiles.role?.color, "gray");
+    assert.equal(dailyTiles.role?.not_stated, undefined);
+    assert.equal(dailyTiles.people?.value, "Hebrew");
+    assert.equal(dailyTiles.people?.color, "gray");
+    assert.equal(dailyTiles.people?.not_stated, undefined);
+    assert.equal(dailyTiles.era?.value, "Patriarchs");
+    assert.equal(dailyTiles.era?.color, "gray");
+    assert.equal(dailyTiles.era?.arrow, "down");
+    assert.equal(dailyTiles.era?.not_stated, undefined);
+    assert.equal(dailyTiles.testament?.color, "green");
+    assert.equal(dailyTiles.book?.color, "gray");
+    assert.equal(dailyTiles.book?.value, "Genesis");
+    assert.equal(dailyTiles.gender?.color, "gray");
+    assert.equal(dailyTiles.gender?.value, "Female");
+
+    const rows = await sql().all<{
+      id: string;
+      testament: string | null;
+      first_book: string | null;
+      roles: string[] | null;
+      tribe_or_nation: string | null;
+      era: string | null;
+      gender: string | null;
+    }>(`SELECT id, testament, first_book, roles, tribe_or_nation, era, gender FROM characters`);
+    let gaps = 0;
+    for (const row of rows) {
+      const tiles = classicTiles(
+        abnerAnswer,
+        {
+          id: row.id,
+          testament: row.testament,
+          firstBook: row.first_book,
+          roles: row.roles,
+          tribe: row.tribe_or_nation,
+          era: row.era,
+          gender: row.gender,
+        },
+        false,
+      );
+      const role = tiles.find((tile) => tile.trait === "role");
+      const people = tiles.find((tile) => tile.trait === "people");
+      const era = tiles.find((tile) => tile.trait === "era");
+      if (row.roles && row.roles.length > 0 && role?.not_stated) gaps += 1;
+      if (row.tribe_or_nation && people?.not_stated) gaps += 1;
+      if (row.era && era?.not_stated) gaps += 1;
+    }
+    assert.equal(gaps, 0);
+
+    const quote = await api("POST", "/api/practice/quote/guess", {
+      body: { practice_id: practiceToken("quote", "seed-quote"), entries: [], guess: "dinah" },
+    });
+    assert.equal(quote.status, 200, quote.text);
+    assert.equal((quote.json?.entries as Array<{ feedback: { type: string; correct: boolean } }>)[0].feedback.type, "quote");
+    assert.equal((quote.json?.entries as Array<{ feedback: { correct: boolean } }>)[0].feedback.correct, false);
+    assert.equal(quote.text.includes("traits"), false);
+    assert.equal(quote.text.includes(ANSWER_NAME), false);
+    const emoji = await api("POST", "/api/practice/emoji/guess", {
+      body: { practice_id: practiceToken("emoji", "seed-emoji"), entries: [], guess: "dinah" },
+    });
+    assert.equal(emoji.status, 200, emoji.text);
+    assert.equal((emoji.json?.entries as Array<{ feedback: { type: string; correct: boolean } }>)[0].feedback.type, "emoji");
+    assert.equal((emoji.json?.entries as Array<{ feedback: { correct: boolean } }>)[0].feedback.correct, false);
+    assert.equal(emoji.text.includes(ANSWER_NAME), false);
   });
 });
