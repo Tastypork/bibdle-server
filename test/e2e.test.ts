@@ -46,10 +46,9 @@ describe("daily loop", () => {
         },
         body: raw,
       });
-      assert.deepEqual(await started.json(), { type: 5 });
+      assert.deepEqual(await started.json(), { type: 12 });
       await server.idle();
-      assert.equal(mock.followUps.length, 1);
-      assert.match(JSON.stringify(mock.followUps[0]), /Apps menu/);
+      assert.equal(mock.followUps.length, 0);
       assert.equal(JSON.stringify(mock.messages).includes(ANSWER_NAME), false);
 
       const bad = await fetch(`${server.url}/api/interactions`, {

@@ -3,6 +3,7 @@ import { ensureMembership, markHelpSeen, noteLaunch, upsertPlayer, type PlayerRo
 import { bookGuessList } from "../content/books.ts";
 import { buildCharacterGuessList, contentHashOf, type GuessSource } from "../content/guess-list.ts";
 import { ensureImported } from "../content/import.ts";
+import { ensureCommandsRegistered } from "../discord/register.ts";
 import { databaseUrl, postgresConfig, sql } from "../db.ts";
 import { DiscordApi } from "../discord/api.ts";
 import { handleInteraction } from "../discord/interactions.ts";
@@ -46,6 +47,7 @@ async function route(request: Request, context: RequestContext): Promise<Respons
   const configuredUrl = databaseUrl();
   if (!configuredUrl) throw new DbNotConfiguredError();
   postgresConfig(configuredUrl);
+  await ensureCommandsRegistered();
   await ensureImported();
 
   if (path === "/api/auth/discord" && request.method === "POST") return authDiscord(request);

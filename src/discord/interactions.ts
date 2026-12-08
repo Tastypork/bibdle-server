@@ -1,5 +1,6 @@
 import { ensureMembership, noteLaunch, upsertPlayer } from "../auth/players.ts";
 import { ensureImported } from "../content/import.ts";
+import { ensureCommandsRegistered } from "./register.ts";
 import { databaseUrl, postgresConfig, sql } from "../db.ts";
 import { json, text } from "../http.ts";
 import { DbNotConfiguredError } from "../errors.ts";
@@ -19,8 +20,13 @@ type Interaction = {
   channel_id?: string;
   member?: { nick?: string | null; user?: DiscordUser };
   user?: DiscordUser;
-  data?: { name?: string; options?: CommandOption[] };
+  data?: { name?: string; type?: number; options?: CommandOption[] };
 };
+
+function isLaunch(interaction: Interaction): boolean {
+  if (interaction.type !== 2 || !interaction.token) return false;
+  return interaction.data?.name === "start" || interaction.data?.type === 4;
+}
 
 export async function handleInteraction(request: Request, waitUntil?: (promise: Promise<unknown>) => void): Promise<Response> {
   const raw = await request.text();
@@ -37,6 +43,13 @@ export async function handleInteraction(request: Request, waitUntil?: (promise: 
   const configuredUrl = databaseUrl();
   if (!configuredUrl) throw new DbNotConfiguredError();
   postgresConfig(configuredUrl);
+  if (isLaunch(interaction)) {
+    const task = launchSideEffects(interaction).catch((error) => {
+      console.error(error instanceof Error ? error.name : "launch");
+    });
+    waitUntil?.(task);
+    return json({ type: 12 });
+  }
   if (interaction.type !== 2 || !interaction.token) {
     return json({ type: 4, data: { content: "Bibdle doesn't use that interaction." } });
   }
@@ -51,7 +64,29 @@ export async function handleInteraction(request: Request, waitUntil?: (promise: 
   return json({ type: 5 });
 }
 
+async function launchSideEffects(interaction: Interaction): Promise<void> {
+  await ensureCommandsRegistered();
+  await ensureImported();
+  const user = interaction.member?.user ?? interaction.user;
+  if (!user) return;
+  const display = interaction.member?.nick || user.global_name || user.username;
+  const avatar = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : null;
+  const player = await upsertPlayer(user.id, display, avatar);
+  const guildId = interaction.guild_id;
+  const channelId = interaction.channel_id;
+  if (guildId) {
+    await noteLaunch(guildId, channelId);
+    await ensureMembership(guildId, player.id);
+  }
+  if (guildId && channelId && env("DISCORD_BOT_TOKEN")) {
+    await refreshLiveEmbed(guildId, channelId).catch((error) => {
+      console.error(error instanceof Error ? error.name : "embed");
+    });
+  }
+}
+
 async function commandBody(interaction: Interaction): Promise<unknown> {
+  await ensureCommandsRegistered();
   await ensureImported();
   const user = interaction.member?.user ?? interaction.user;
   if (!user) return { content: "Bibdle couldn't tell who sent that." };

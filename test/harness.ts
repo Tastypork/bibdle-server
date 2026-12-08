@@ -16,7 +16,7 @@ export function useDatabase(): void {
 
   beforeEach(async () => {
     await sql().all(
-      `TRUNCATE guesses, games, summary_posts, live_embeds, session_guilds, memberships, puzzles, characters, content_imports, players, guilds RESTART IDENTITY CASCADE`,
+      `TRUNCATE guesses, games, summary_posts, live_embeds, session_guilds, memberships, puzzles, characters, content_imports, command_registrations, players, guilds RESTART IDENTITY CASCADE`,
     );
   });
 

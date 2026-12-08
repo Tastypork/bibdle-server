@@ -11,6 +11,7 @@ pg.types.setTypeParser(1082, (value) => value);
 const POOL_MAX = 2;
 const MIGRATION_LOCK = 84218422;
 const IMPORT_LOCK = 84218421;
+const COMMAND_LOCK = 84218423;
 
 export function databaseUrl(): string | undefined {
   return env("DATABASE_URL");
@@ -223,19 +224,27 @@ export function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "23505";
 }
 
-export async function withImportLock<T>(fn: () => Promise<T>): Promise<T> {
+async function withAdvisoryLock<T>(lock: number, fn: () => Promise<T>): Promise<T> {
   await ensureMigrated();
   // The runtime pool may be Neon's transaction-mode pooler, which does not
   // keep a session advisory lock. Hold this lock on the direct connection.
   const client = openClient(directDatabaseUrl(requireDatabaseUrl()));
   try {
     await client.connect();
-    await client.query("SELECT pg_advisory_lock($1)", [IMPORT_LOCK]);
+    await client.query("SELECT pg_advisory_lock($1)", [lock]);
     return await fn();
   } finally {
-    await client.query("SELECT pg_advisory_unlock($1)", [IMPORT_LOCK]).catch(() => undefined);
+    await client.query("SELECT pg_advisory_unlock($1)", [lock]).catch(() => undefined);
     await client.end().catch(() => undefined);
   }
+}
+
+export function withImportLock<T>(fn: () => Promise<T>): Promise<T> {
+  return withAdvisoryLock(IMPORT_LOCK, fn);
+}
+
+export function withCommandLock<T>(fn: () => Promise<T>): Promise<T> {
+  return withAdvisoryLock(COMMAND_LOCK, fn);
 }
 
 async function migrationDirectory(): Promise<string> {
