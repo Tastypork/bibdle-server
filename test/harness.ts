@@ -16,7 +16,7 @@ export function useDatabase(): void {
 
   beforeEach(async () => {
     await sql().all(
-      `TRUNCATE guesses, games, summary_posts, live_embeds, session_guilds, memberships, puzzles, characters, content_imports, players, guilds RESTART IDENTITY CASCADE`,
+      `TRUNCATE guesses, games, summary_posts, live_embeds, session_guilds, memberships, puzzles, characters, content_imports, command_registrations, players, guilds RESTART IDENTITY CASCADE`,
     );
   });
 
@@ -49,7 +49,7 @@ export async function signIn(discordUserId = "user-1", name = "Ada Player", guil
 export async function api(
   method: string,
   pathname: string,
-  options?: { token?: string; body?: unknown; guild?: string; channel?: string },
+  options?: { token?: string; body?: unknown; guild?: string; channel?: string; deploy?: { context?: string; id?: string } },
 ) {
   const url = new URL(pathname, "http://bibdle.test");
   if (options?.guild) {
@@ -63,7 +63,7 @@ export async function api(
     headers.set("content-type", "application/json");
     body = JSON.stringify(options.body);
   }
-  const response = await handleRequest(new Request(url, { method, headers, body }));
+  const response = await handleRequest(new Request(url, { method, headers, body }), { deploy: options?.deploy });
   const text = await response.text();
   return {
     status: response.status,

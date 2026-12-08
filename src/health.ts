@@ -1,5 +1,13 @@
 import { contentFileDigests } from "./content/import.ts";
 import { sql } from "./db.ts";
+import {
+  commandsSkip,
+  ensureCommandsRegistered,
+  latestCommandRegistration,
+  type CommandRegistration,
+  type CommandsSkip,
+  type DeployGate,
+} from "./discord/register.ts";
 import { env } from "./env.ts";
 
 /** Names only. The handler reports whether each variable is set, never its value. */
@@ -29,6 +37,12 @@ export type HealthReport = {
   content_import: ContentImportRecord | null;
   /** Repo-relative ciphertext path to the sha256 of the file bytes. */
   content_files: Record<string, string>;
+  /** Latest production command registration, or null when none is stored. */
+  commands: Omit<CommandRegistration, "entry_point_handler"> | null;
+  /** Handler value Discord returned for the entry-point command, or null. */
+  entry_point_handler: number | null;
+  /** Why this request did not register commands. Null when registration may run. */
+  commands_skip: CommandsSkip | null;
 };
 
 function envFlags(): Record<HealthEnvName, boolean> {
@@ -56,10 +70,19 @@ async function latestImport(): Promise<ContentImportRecord | null> {
   return { content_hash: row.content_hash, imported_at };
 }
 
-export async function healthReport(): Promise<HealthReport> {
+export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
   const flags = envFlags();
   const content_files = await contentFileDigests().catch(() => ({}));
-  const empty = { env: flags, content_imported: null, content_import: null, content_files };
+  const commands_skip = commandsSkip(gate);
+  const empty = {
+    env: flags,
+    content_imported: null,
+    content_import: null,
+    content_files,
+    commands: null,
+    entry_point_handler: null,
+    commands_skip,
+  };
   if (!flags.DATABASE_URL) return { ...empty, db_ok: false };
   try {
     await sql().one("SELECT 1 AS ok");
@@ -79,5 +102,35 @@ export async function healthReport(): Promise<HealthReport> {
   } catch {
     content_import = null;
   }
-  return { env: flags, db_ok: true, content_imported, content_import, content_files };
+  let commands: HealthReport["commands"] = null;
+  let entry_point_handler: number | null = null;
+  let skip = commands_skip;
+  try {
+    if (skip === null) skip = await ensureCommandsRegistered(gate);
+    const registration = await latestCommandRegistration();
+    if (registration) {
+      entry_point_handler = registration.entry_point_handler;
+      commands = {
+        guild_id: registration.guild_id,
+        names: registration.names,
+        http_status: registration.http_status,
+        deploy_id: registration.deploy_id,
+        at: registration.at,
+        step: registration.step,
+      };
+    }
+  } catch {
+    commands = null;
+    entry_point_handler = null;
+  }
+  return {
+    env: flags,
+    db_ok: true,
+    content_imported,
+    content_import,
+    content_files,
+    commands,
+    entry_point_handler,
+    commands_skip: skip,
+  };
 }

@@ -1,4 +1,4 @@
-# Bibdle API contract v0.3
+# Bibdle API contract v0.4
 
 The Activity and the web practice app call this API on the same origin. bibdle-web proxies `/api/*` to bibdle-server. Responses are JSON unless a route says otherwise.
 
@@ -238,7 +238,17 @@ Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display
   "content_files": {
     "content/quote.json.gz.age": "hex sha256 of that file's ciphertext bytes",
     "content/m2/quote.json.gz.age": "hex sha256 of that file's ciphertext bytes"
-  }
+  },
+  "commands": {
+    "guild_id": "guild id from DISCORD_TEST_GUILD_ID",
+    "names": ["start", "scoreboard", "leaderboard"],
+    "http_status": 200,
+    "deploy_id": "the production deploy id",
+    "at": "2026-12-08T00:00:00.000Z",
+    "step": "commands"
+  },
+  "entry_point_handler": 1,
+  "commands_skip": null
 }
 ```
 
@@ -248,8 +258,12 @@ Each env entry is only a boolean: whether that variable is set. Values, lengths,
 
 `content_files` maps each repo-relative `content/**/*.age` file this deploy reads (puzzle batches and `portraits.tar.age` when present) to the hex SHA-256 of those ciphertext bytes. It does not include decrypted bytes, payloads, or anything derived from `BIBDLE_PUZZLE_KEY`.
 
+`commands` is the newest production command registration, or `null` when none is stored. `step` is `token` when the client-credentials request failed, `commands` when the guild PUT ran, and `entry_point` when that PUT succeeded but the entry-point upsert did not. `http_status` is that step's status: a token `401` means the client secret was rejected, and a commands `403` means the app is missing `applications.commands` and needs reinstalling. `entry_point_handler` is the handler value Discord returned for the single global entry-point command. `1` is `APP_HANDLER`. It is `null` when that upsert did not return a handler. The row is finished only when both the guild PUT and the entry-point upsert return a 2xx status. Until then, a later request retries at most once every five minutes. These fields do not include the client secret or the access token.
+
+`commands_skip` is why this request did not try to register: `not_production` when the Netlify deploy context is not `production`, `no_deploy_id` when that context is production but the deploy id is missing, and `missing_config` when `DISCORD_CLIENT_SECRET` or `DISCORD_TEST_GUILD_ID` is unset or the guild id is not numeric. It is `null` when registration may run. The field never includes secret values. The gate is `context.deploy.context` and `context.deploy.id` on the Netlify Functions handler ([Functions API reference](https://docs.netlify.com/build/functions/api/)). Deploy previews and branch deploys do not register commands.
+
 Database routes other than health fail closed with 503 `db_not_configured` when `DATABASE_URL` is unset. Do not poll health on a timer. A configured database should wake only for real requests and the midnight close-out.
 
 ## Discord
 
-`POST /api/interactions` verifies the request signature before it touches the database. A missing or invalid signature is plain text `invalid request signature` with status 401. A valid ping is `{ "type": 1 }`. A verified command is deferred (`type` 5) and finished with a webhook follow-up. Commands are `/start`, `/scoreboard`, and `/leaderboard`. If `DATABASE_URL` is unset, a verified command returns 503 `db_not_configured` instead of deferring.
+`POST /api/interactions` verifies the request signature before it touches the database. A missing or invalid signature is plain text `invalid request signature` with status 401. A valid ping is `{ "type": 1 }`. `/start` and the primary entry-point command answer `{ "type": 12 }` (`LAUNCH_ACTIVITY`). `/scoreboard` and `/leaderboard` are deferred (`type` 5) and finished with a webhook follow-up. If `DATABASE_URL` is unset, a verified command returns 503 `db_not_configured` instead of deferring.
