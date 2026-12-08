@@ -234,12 +234,24 @@ describe("guess list delivery", () => {
     assert.equal(file.headers.get("cache-control"), "public, max-age=31536000, immutable");
     const entries = file.json as unknown as Array<Record<string, unknown>>;
     assert.ok(entries.some((entry) => entry.id === "god"));
+    assert.ok(entries.some((entry) => entry.id === "dinah"));
     assert.ok(entries.some((entry) => entry.id === ANSWER_ID));
+    const allowed = new Set(["id", "name", "same_name_label", "aliases", "testament"]);
     for (const entry of entries) {
+      for (const key of Object.keys(entry)) assert.ok(allowed.has(key), key);
       assert.equal("prominence" in entry, false);
       assert.equal("practice_seed" in entry, false);
       assert.equal("traits" in entry, false);
+      assert.equal("roles" in entry, false);
+      assert.equal("tribe_or_nation" in entry, false);
+      assert.equal("era" in entry, false);
+      assert.equal("first_book" in entry, false);
     }
+    assert.equal(file.text.includes("tribe_or_nation"), false);
+    assert.equal(file.text.includes("Patriarchs"), false);
+    assert.equal(file.text.includes("Hebrew"), false);
+    const dinah = entries.find((entry) => entry.id === "dinah");
+    assert.deepEqual(Object.keys(dinah ?? {}).sort(), ["aliases", "id", "name", "testament"]);
   });
 });
 
