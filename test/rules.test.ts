@@ -279,6 +279,52 @@ describe("character pool", () => {
     assert.equal(poolCharacterFor({ id: "john-9", name: "John the Baptist", aliases: [] })?.id, "john-the-baptist");
     assert.equal(poolCharacterFor({ id: "john-1", name: "John", aliases: [] }), undefined);
     assert.equal(poolCharacterFor({ id: "saul-1", name: "Saul", aliases: [] }), undefined);
+    assert.equal(poolCharacterFor({ id: "saul", name: "Saul", aliases: [] })?.id, "saul-king");
+    assert.equal(playerFacingName("saul", "Saul"), "Saul");
+    const saulRoster: RosterRow[] = [
+      {
+        id: "saul",
+        name: "Saul",
+        aliases: [],
+        label: null,
+        testament: "Old",
+        firstBook: "1 Samuel",
+        roles: ["King"],
+        tribe: "Benjamin",
+        era: "United kingdom",
+        gender: "Male",
+      },
+    ];
+    const saulKey = personKey(saulRoster);
+    assert.equal(saulKey("saul"), "saul-king");
+    assert.equal(saulKey("saul-king"), "saul-king");
+    const saulGuess = applyGuess(
+      {
+        kind: "emoji",
+        characterId: "saul",
+        name: "Saul",
+        emoji: [
+          { emoji: "a", meaning: "one" },
+          { emoji: "b", meaning: "two" },
+          { emoji: "c", meaning: "three" },
+        ],
+        hint: "sentinel",
+      },
+      [],
+      "saul-king",
+      traitMap(saulRoster, ["saul-king"]),
+      saulKey,
+    );
+    assert.equal(saulGuess.ok, true);
+    if (saulGuess.ok) assert.equal(saulGuess.entry.feedback.correct, true);
+    const saulSchedule = characterScheduleProblems(
+      [
+        { puzzleId: "emoji-saul", mode: "emoji", day: "2026-05-01", identity: { id: "saul", name: "Saul", aliases: [] } },
+        { puzzleId: "quote-saul", mode: "quote", day: null, identity: { id: "saul", name: "Saul", aliases: [] } },
+      ],
+      { requirePool: true },
+    );
+    assert.equal(saulSchedule.some((problem) => problem.includes("outside the character pool")), false);
     assert.equal(poolCharacterFor({ id: "saul-king", name: "Saul", aliases: ["King Saul"] })?.id, "saul-king");
     assert.equal(poolCharacterFor({ id: "paul-1", name: "Saul of Tarsus", aliases: [] })?.id, "paul");
     assert.equal(poolCharacterFor({ id: "joseph-1", name: "Joseph", aliases: [] })?.id, "joseph");

@@ -47,6 +47,7 @@ const CENSUS_PERSON: Readonly<Record<string, string>> = {
   "mary-1": "mary",
   "mary-3": "mary-of-bethany",
   "jesus-1": "jesus",
+  saul: "saul-king",
 };
 
 for (const poolId of Object.values(CENSUS_PERSON)) {
