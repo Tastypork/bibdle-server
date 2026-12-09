@@ -60,9 +60,10 @@ describe("close-out", () => {
       const empty = await sql().one<{ count: number }>(`SELECT count(*)::int AS count FROM games WHERE mode = 'emoji'`);
       assert.equal(Number(empty?.count), 0);
       assert.ok(result.summarized >= 1);
-      const posted = mock.messages.join("\n");
+      const posted = mock.messages.map(payloadText).join("\n");
       assert.equal(posted.includes(ANSWER_NAME), true);
       assert.equal(/\bpoints\b/i.test(posted), false);
+      assert.match(posted, /Play now!/);
       assert.equal(posted.includes("best score"), false);
       assert.equal(posted.includes("Fill your row"), false);
     } finally {
@@ -72,3 +73,15 @@ describe("close-out", () => {
     }
   });
 });
+
+function payloadText(raw: string): string {
+  const marker = 'name="payload_json"';
+  const at = raw.indexOf(marker);
+  if (at < 0) return raw;
+  const start = raw.indexOf("{", at);
+  const crlf = raw.indexOf("\r\n--", start);
+  const lf = raw.indexOf("\n--", start);
+  const ends = [crlf, lf].filter((index) => index >= 0);
+  const end = ends.length > 0 ? Math.min(...ends) : raw.length;
+  return raw.slice(start, end);
+}

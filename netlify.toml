@@ -8,4 +8,6 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
-  included_files = ["content/**", "db/migrations/**"]
+  included_files = ["content/**", "db/migrations/**", "assets/fonts/Inter-SemiBold.ttf"]
+  # WASM stays outside the esbuild bundle. The function reads index_bg.wasm from the package.
+  external_node_modules = ["@resvg/resvg-wasm"]

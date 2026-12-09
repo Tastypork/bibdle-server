@@ -1,9 +1,16 @@
 import { sql } from "../db.ts";
 import { env } from "../env.ts";
 import { scoreboard, type BoardRow } from "../game/boards.ts";
-import { boxEmoji, MODE_LABEL } from "../modes.ts";
+import { MODE_ORDER, type Mode } from "../modes.ts";
 import { laDateString } from "../time.ts";
 import { DiscordApi, logDiscordFailure } from "./api.ts";
+import {
+  CHANNEL_IMAGE_FILENAME,
+  channelTitle,
+  renderChannelImage,
+  type ChannelCard,
+  type ChannelPlayer,
+} from "./channel-image.ts";
 
 export type LiveEmbedOptions = {
   now?: Date;
@@ -46,37 +53,53 @@ export function isDirectChannel(channelType: unknown): boolean {
 
 export function playButtonRow(): {
   type: 1;
-  components: [{ type: 2; style: 1; label: "Play"; custom_id: "bibdle_play" }];
+  components: [{ type: 2; style: 1; label: "Play now!"; custom_id: "bibdle_play" }];
 } {
   return {
     type: 1,
-    components: [{ type: 2, style: 1, label: "Play", custom_id: "bibdle_play" }],
+    components: [{ type: 2, style: 1, label: "Play now!", custom_id: "bibdle_play" }],
   };
 }
 
-function liveDescription(rows: BoardRow[]): string {
-  if (rows.length === 0) return "No finished games yet.";
-  return rows
-    .map((row) => {
-      const boxes = row.boxes.map((box) => boxEmoji(box)).join("");
-      const playing = row.in_progress.length
-        ? ` · playing ${row.in_progress.map((mode) => MODE_LABEL[mode]).join(", ")}`
-        : "";
-      return `<@${row.player.discord_user_id}> ${row.player.display_name}  ${boxes}  🔥 ${row.streak}${playing}`;
-    })
-    .join("\n");
+/** One name: "Ada is playing". Two or more: "Ada, Bo and Cy are playing". */
+export function playingLine(names: readonly string[]): string {
+  const clean = names.map(cleanName);
+  if (clean.length === 0) return "No finished games yet.";
+  if (clean.length === 1) return `${clean[0]} is playing`;
+  const last = clean[clean.length - 1] ?? "Player";
+  if (clean.length === 2) return `${clean[0]} and ${last} are playing`;
+  return `${clean.slice(0, -1).join(", ")} and ${last} are playing`;
 }
 
-function livePayload(title: string, description: string): unknown {
+export function panelsFromRows(rows: readonly BoardRow[]): ChannelPlayer[] {
+  return rows.map((row) => {
+    const active = new Set<Mode>(row.in_progress);
+    const boxes = MODE_ORDER.map((_, index) => row.boxes[index] ?? "gray");
+    return {
+      discordUserId: row.player.discord_user_id,
+      avatarUrl: row.player.avatar,
+      boxes,
+      inProgress: MODE_ORDER.map((mode, index) => boxes[index] === "gray" && active.has(mode)),
+    };
+  });
+}
+
+function cleanName(name: string): string {
+  const trimmed = name.replace(/\s+/g, " ").trim();
+  return trimmed.length > 0 ? trimmed : "Player";
+}
+
+function clip(text: string): string {
+  if (text.length <= 1900) return text;
+  return `${text.slice(0, 1850)}…`;
+}
+
+function messageBody(content: string, puzzleNumber: number | null): Record<string, unknown> {
   return {
-    embeds: [
-      {
-        title,
-        description: description.slice(0, 4000),
-        footer: { text: "Five daily Bible puzzles, straight from the KJV." },
-      },
-    ],
+    content,
+    embeds: [],
     components: [playButtonRow()],
+    attachments: [{ description: channelTitle(puzzleNumber) }],
   };
 }
 
@@ -154,37 +177,48 @@ async function store(
   );
 }
 
-async function fallback(discord: DiscordApi, interactionToken: string | undefined, payload: unknown): Promise<void> {
+async function fallback(
+  discord: DiscordApi,
+  interactionToken: string | undefined,
+  payload: unknown,
+  png: Uint8Array,
+): Promise<void> {
   if (!interactionToken) return;
-  const follow = await discord.createFollowUp(interactionToken, payload);
+  const follow = await discord.createFollowUpFile(interactionToken, payload, png, CHANNEL_IMAGE_FILENAME);
   if (!follow.ok) logDiscordFailure("live-fallback", follow);
 }
 
 async function publish(guildId: string, channelId: string, now: Date, interactionToken?: string): Promise<void> {
   const board = await scoreboard(guildId, "today", now);
-  const description = liveDescription(board.rows);
-  const payload = livePayload(`Bibdle #${board.puzzle_number ?? "?"} · ${board.date_pt}`, description);
+  const content = clip(playingLine(board.rows.map((row) => row.player.display_name)));
+  const card: ChannelCard = { puzzleNumber: board.puzzle_number, players: panelsFromRows(board.rows) };
+  let png: Uint8Array;
+  try {
+    png = await renderChannelImage(card);
+  } catch (error) {
+    console.error(error instanceof Error ? error.name : "image");
+    return;
+  }
+  const payload = messageBody(content, board.puzzle_number);
   const discord = new DiscordApi();
   const existing = await sql().one<{ message_id: string }>(
     `SELECT message_id FROM live_embeds WHERE guild_id = $1 AND channel_id = $2 AND day = $3`,
     [guildId, channelId, board.date_pt],
   );
   if (existing) {
-    const edited = await discord.editMessage(channelId, existing.message_id, payload);
+    const edited = await discord.editChannelFile(channelId, existing.message_id, payload, png, CHANNEL_IMAGE_FILENAME);
     if (edited.ok) {
       await store(guildId, channelId, board.date_pt, edited.id, board.puzzle_number);
       return;
     }
     logDiscordFailure("live-edit", edited);
-    if (!edited.missingMessage) {
-      if (edited.missingPermission) await fallback(discord, interactionToken, payload);
-      return;
-    }
+    // A failed edit leaves the previous attachment in place. Do not post a second message.
+    if (!edited.missingMessage) return;
   }
-  const created = await discord.createMessage(channelId, payload);
+  const created = await discord.createChannelFile(channelId, payload, png, CHANNEL_IMAGE_FILENAME);
   if (!created.ok) {
     logDiscordFailure("live-post", created);
-    if (created.missingPermission) await fallback(discord, interactionToken, payload);
+    if (created.missingPermission) await fallback(discord, interactionToken, payload, png);
     return;
   }
   await store(guildId, channelId, board.date_pt, created.id, board.puzzle_number);

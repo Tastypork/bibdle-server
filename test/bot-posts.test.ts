@@ -109,6 +109,25 @@ function webhookPosts(hits: Hit[]): Hit[] {
   return hits.filter((hit) => hit.method === "POST" && hit.path.includes("/webhooks/"));
 }
 
+function messagePayload(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) return JSON.parse(trimmed) as Record<string, unknown>;
+  const marker = 'name="payload_json"';
+  const at = raw.indexOf(marker);
+  if (at < 0) throw new Error("payload_json missing");
+  const start = raw.indexOf("{", at);
+  const crlf = raw.indexOf("\r\n--", start);
+  const lf = raw.indexOf("\n--", start);
+  const ends = [crlf, lf].filter((index) => index >= 0);
+  const end = ends.length > 0 ? Math.min(...ends) : raw.length;
+  return JSON.parse(raw.slice(start, end).trim()) as Record<string, unknown>;
+}
+
+function buttonOf(payload: Record<string, unknown>): { label?: string; custom_id?: string } {
+  const rows = payload.components as Array<{ components?: Array<{ label?: string; custom_id?: string }> }> | undefined;
+  return rows?.[0]?.components?.[0] ?? {};
+}
+
 const keys = nacl.sign.keyPair();
 
 function useBot(mockUrl: string, token = "test-bot-token"): void {
@@ -166,10 +185,11 @@ describe("bot channel posts", () => {
       const first = await interact(launch("222", 0, "111"));
       assert.deepEqual(await first.json(), { type: 12 });
       assert.equal(channelPosts(mock.hits, "222").length, 1);
-      const posted = JSON.parse(channelPosts(mock.hits, "222")[0]?.body ?? "{}") as {
-        components?: Array<{ components?: Array<{ custom_id?: string }> }>;
-      };
-      assert.equal(posted.components?.[0]?.components?.[0]?.custom_id, "bibdle_play");
+      const posted = messagePayload(channelPosts(mock.hits, "222")[0]?.body ?? "");
+      assert.equal(buttonOf(posted).custom_id, "bibdle_play");
+      assert.equal(buttonOf(posted).label, "Play now!");
+      assert.match(channelPosts(mock.hits, "222")[0]?.body ?? "", /payload_json/);
+      assert.match(channelPosts(mock.hits, "222")[0]?.body ?? "", /bibdle\.png/);
       assert.equal(channelPosts(mock.hits, "222")[0]?.body.includes(ANSWER_NAME), false);
 
       const second = await interact(launch("222", 0, "111", "interaction-token-2"));
@@ -375,6 +395,7 @@ describe("bot channel posts", () => {
       assert.deepEqual(await group.json(), { type: 12 });
       assert.equal(channelPosts(mock.hits).length, 0);
       assert.equal(webhookPosts(mock.hits).length, 0);
+      assert.equal(mock.hits.some((hit) => hit.body.includes("bibdle.png")), false);
       for (const channelType of ["1", "3"]) {
         const before = mock.hits.length;
         const form = new FormData();
@@ -467,13 +488,13 @@ describe("bot channel posts", () => {
       assert.equal(channelPosts(recapHits, "thread-333").length, 1);
       assert.equal(channelPosts(recapHits, "quiet").length, 0);
       assert.equal(channelPosts(recapHits, "222").length, 0);
-      const recap = JSON.parse(channelPosts(recapHits, "thread-333")[0]?.body ?? "{}") as {
-        content?: string;
-        components?: Array<{ components?: Array<{ custom_id?: string }> }>;
-      };
-      assert.equal(recap.components?.[0]?.components?.[0]?.custom_id, "bibdle_play");
-      assert.equal(recap.content?.includes(ANSWER_NAME), true);
-      assert.equal(/\bpoints\b/i.test(recap.content ?? ""), false);
+      const recap = messagePayload(channelPosts(recapHits, "thread-333")[0]?.body ?? "");
+      assert.equal(buttonOf(recap).custom_id, "bibdle_play");
+      assert.equal(buttonOf(recap).label, "Play now!");
+      assert.match(channelPosts(recapHits, "thread-333")[0]?.body ?? "", /bibdle\.png/);
+      const recapText = String(recap.content ?? "");
+      assert.equal(recapText.includes(ANSWER_NAME), true);
+      assert.equal(/\bpoints\b/i.test(recapText), false);
       const posted = await sql().one<{ channel_id: string; status: string }>(
         `SELECT channel_id, status FROM summary_posts WHERE guild_id = '111'`,
       );

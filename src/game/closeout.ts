@@ -1,7 +1,8 @@
 import { sql, tx } from "../db.ts";
 import { env } from "../env.ts";
 import { DiscordApi, DiscordHttpError, logDiscordFailure } from "../discord/api.ts";
-import { playButtonRow } from "../discord/live.ts";
+import { CHANNEL_IMAGE_FILENAME, channelTitle, renderChannelImage, type ChannelCard } from "../discord/channel-image.ts";
+import { panelsFromRows, playButtonRow } from "../discord/live.ts";
 import { ensureImported } from "../content/import.ts";
 import { MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import { laDateString, laHour } from "../time.ts";
@@ -98,7 +99,8 @@ async function postDueSummaries(today: string): Promise<number> {
       );
       if (!claimed) continue;
       const text = await summaryBody(guild.guild_id, day.day, board.rows, board.puzzle_number);
-      const postedTo = await postSummary(guild.last_launch_channel_id, guild.previous_launch_channel_id, text);
+      const card: ChannelCard = { puzzleNumber: board.puzzle_number, players: panelsFromRows(board.rows) };
+      const postedTo = await postSummary(guild.last_launch_channel_id, guild.previous_launch_channel_id, text, card);
       if (postedTo.messageId) {
         await sql().all(
           `UPDATE summary_posts
@@ -178,17 +180,30 @@ async function postSummary(
   channel: string | null,
   previous: string | null,
   content: string,
+  card: ChannelCard,
 ): Promise<{ messageId?: string; channelId?: string; denied: boolean }> {
   if (!env("DISCORD_BOT_TOKEN")) return { denied: false };
+  let png: Uint8Array;
+  try {
+    png = await renderChannelImage(card);
+  } catch (error) {
+    console.error(error instanceof Error ? error.name : "image");
+    return { denied: false };
+  }
   const discord = new DiscordApi();
-  const payload = { content, components: [playButtonRow()] };
+  const payload = {
+    content,
+    embeds: [],
+    components: [playButtonRow()],
+    attachments: [{ description: channelTitle(card.puzzleNumber) }],
+  };
   const tried = new Set<string>();
   let denied = false;
   for (const target of [channel, previous]) {
     if (!target || tried.has(target)) continue;
     tried.add(target);
     try {
-      const message = await discord.createMessage(target, payload);
+      const message = await discord.createChannelFile(target, payload, png, CHANNEL_IMAGE_FILENAME);
       if (message.ok) return { messageId: message.id, channelId: target, denied: false };
       logDiscordFailure("recap", message);
       if (message.missingPermission || message.status === 404 || message.code === 10003) {
