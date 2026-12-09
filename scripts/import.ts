@@ -1,4 +1,4 @@
-import { contentDirectory, importDirectory, listCiphertext, missingRelation } from "../src/content/import.ts";
+import { contentDirectory, contentImportHash, importDirectory, listCiphertext, missingRelation } from "../src/content/import.ts";
 import { stagePortraitBlobs } from "../src/portraits.ts";
 import { formatContentReport } from "../src/content/report.ts";
 import { closePool, redactSecrets } from "../src/db.ts";
@@ -23,7 +23,7 @@ try {
       console.error("BIBDLE_PUZZLE_KEY is set but content/*.gz.age is missing.");
       code = 1;
     } else {
-      const warnings = await importDirectory(dir);
+      const warnings = await importDirectory(dir, { hash: await contentImportHash(dir) });
       for (const warning of warnings) console.warn(warning);
       console.log("Imported puzzle content.");
     }

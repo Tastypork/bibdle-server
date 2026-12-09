@@ -9,7 +9,7 @@ import { applyTriviaBundle, assignDisplayName, TRIVIA_CIPHERTEXT } from "./trivi
 import type { ImportedCharacter, ImportedPuzzle, ModeFile, ValidatedContent } from "./validate.ts";
 import { validateContent } from "./validate.ts";
 import { ensurePortraitBlobs } from "../portraits.ts";
-import { laDateString, puzzleNumberForDay } from "../time.ts";
+import { DAY_ONE, laDateString, puzzleNumberForDay } from "../time.ts";
 
 export function contentDirectory(): string {
   return env("BIBDLE_CONTENT_DIR") ?? path.resolve("content");
@@ -71,6 +71,22 @@ export async function contentTreeHash(root: string): Promise<string> {
     }
   }
   return hash.digest("hex");
+}
+
+/**
+ * Bump the leading revision when import must rewrite rows even though the
+ * ciphertext did not change. DAY_ONE is part of the value, so an anchor change
+ * is a new key on its own.
+ */
+export const IMPORT_REVISION = `1:${DAY_ONE}`;
+
+/** Import key: ciphertext tree hash plus the code revision. Not plaintext. */
+export function contentImportKey(treeHash: string, revision = IMPORT_REVISION): string {
+  return createHash("sha256").update(revision).update("\0").update(treeHash).digest("hex");
+}
+
+export async function contentImportHash(root: string, revision = IMPORT_REVISION): Promise<string> {
+  return contentImportKey(await contentTreeHash(root), revision);
 }
 
 async function ageNames(dir: string): Promise<string[]> {
@@ -270,7 +286,7 @@ let memoryHash: string | undefined;
 let missingKeyLogged = false;
 let portraitErrorLogged = false;
 
-/** Decrypt and upsert when this deploy's ciphertext is not in the database yet. */
+/** Decrypt and upsert when this deploy's import key is not in the database yet. */
 export async function ensureImported(): Promise<void> {
   const dir = contentDirectory();
   const files = await listCiphertext(dir);
@@ -283,7 +299,7 @@ export async function ensureImported(): Promise<void> {
     return;
   }
   if (files.length > 0) {
-    const hash = await contentTreeHash(dir);
+    const hash = await contentImportHash(dir);
     if (memoryHash !== hash) {
       await withImportLock(async () => {
         if (memoryHash === hash) return;

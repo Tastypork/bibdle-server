@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { importPlaintext } from "../src/content/import.ts";
+import { contentDirectory, contentImportHash, contentImportKey, contentTreeHash, IMPORT_REVISION, importPlaintext } from "../src/content/import.ts";
 import { sql } from "../src/db.ts";
 import { dayState, submitGuess } from "../src/game/service.ts";
 import { eligibleIds, nextPractice } from "../src/game/practice.ts";
@@ -30,6 +30,20 @@ async function storedNumber(mode: string, day: string): Promise<number | null> {
 }
 
 describe("anchored puzzle numbers", () => {
+  it("mixes the ciphertext tree hash with the import revision and DAY_ONE", async () => {
+    const tree = await contentTreeHash(contentDirectory());
+    const key = contentImportKey(tree, IMPORT_REVISION);
+    assert.equal(IMPORT_REVISION.includes(DAY_ONE), true);
+    assert.equal(contentImportKey(tree, IMPORT_REVISION), key);
+    assert.equal(await contentImportHash(contentDirectory(), IMPORT_REVISION), key);
+    assert.equal(await contentImportHash(contentDirectory()), key);
+    const otherDay = IMPORT_REVISION.replace(DAY_ONE, "2026-12-10");
+    assert.notEqual(otherDay, IMPORT_REVISION);
+    assert.notEqual(contentImportKey(tree, otherDay), key);
+    assert.notEqual(contentImportKey(tree, `${IMPORT_REVISION}:2`), key);
+    assert.notEqual(key, tree);
+  });
+
   it("numbers 2026-12-09 as 1 and the next day as 2, including across Los Angeles midnight", () => {
     assert.equal(DAY_ONE, "2026-12-09");
     assert.equal(puzzleNumberForDay("2026-12-07"), -1);

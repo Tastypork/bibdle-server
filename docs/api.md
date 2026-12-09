@@ -261,7 +261,7 @@ Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display
   "db_ok": true,
   "content_imported": 210,
   "content_import": {
-    "content_hash": "hex sha256 of the ciphertext tree",
+    "content_hash": "hex sha256 of the ciphertext tree and import revision",
     "imported_at": "2026-12-07T23:00:00.000Z"
   },
   "content_files": {
@@ -298,7 +298,7 @@ Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display
 
 Each env entry is only a boolean: whether that variable is set. Values, lengths, and prefixes are not returned. `DATABASE_URL` is false when that variable is unset, and `db_ok` is then false without opening a connection. When the variable is set, `db_ok` is true only if `SELECT 1` succeeds. A remote URL without verified TLS leaves `db_ok` false and does not open a connection. `content_imported` is the number of puzzle rows, or `null` when that count cannot be read (including when the database is not configured). A number above zero means an import has landed.
 
-`content_import` is the newest `content_imports` row (`imported_at`, then `content_hash`), or `null` when that row cannot be read. `content_hash` is the hex SHA-256 of the ciphertext tree, not of decrypted puzzles. The importer walks `content/` first, then each `content/<batch>/` directory that contains every game ciphertext file, in directory-name order. In each directory it takes `*.gz.age` files in name order and updates the hash with the path relative to `content/` (`quote.json.gz.age`, `m2/quote.json.gz.age`) and then the raw file bytes. A new import is skipped when that hash is already stored, so a deploy that does not change ciphertext keeps the existing row.
+`content_import` is the newest `content_imports` row (`imported_at`, then `content_hash`), or `null` when that row cannot be read. `content_hash` is the hex SHA-256 of the import key, not of decrypted puzzles. The tree half walks `content/` first, then each `content/<batch>/` directory that contains every game ciphertext file, in directory-name order. In each directory it takes `*.gz.age` files in name order and updates the hash with the path relative to `content/` (`quote.json.gz.age`, `m2/quote.json.gz.age`) and then the raw file bytes. The stored key mixes that tree hash with `IMPORT_REVISION` (which includes `DAY_ONE`). A new import is skipped when that key is already stored. A ciphertext change or a revision bump, including a new day-one anchor, imports again. The upsert does not delete play rows.
 
 `content_files` maps each repo-relative `content/**/*.age` file this deploy reads (puzzle batches and `portraits.tar.age` when present) to the hex SHA-256 of those ciphertext bytes. It does not include decrypted bytes, payloads, or anything derived from `BIBDLE_PUZZLE_KEY`.
 
