@@ -149,6 +149,7 @@ export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
         deploy_id: registration.deploy_id,
         at: registration.at,
         step: registration.step,
+        error_detail: registration.error_detail,
       };
     }
   } catch {
