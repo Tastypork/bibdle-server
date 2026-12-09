@@ -8,6 +8,7 @@ import { DISCORD_APPLICATION_ID } from "../src/discord/constants.ts";
 import {
   ENTRY_POINT_APP_HANDLER,
   commandNames,
+  commandsSkip,
   REGISTRATION_RETRY_MS,
   ensureCommandsRegistered,
   resetCommandRegistrationMemory,
@@ -102,8 +103,11 @@ describe("production command registration", () => {
       if (url === "https://discord.com/api/oauth2/token") {
         return new Response(JSON.stringify({ access_token: ACCESS, leaked: SECRET }), { status: 200 });
       }
-      if (url.endsWith(`/guilds/${GUILD}/commands`) && (init?.method ?? "GET") === "PUT") {
+      if (url.endsWith(`/applications/${DISCORD_APPLICATION_ID}/commands`) && init?.method === "PUT") {
         return new Response(JSON.stringify({ leaked: SECRET }), { status: 200 });
+      }
+      if (url.endsWith(`/guilds/${GUILD}/commands`) && init?.method === "PUT") {
+        return new Response("[]", { status: 200 });
       }
       if (url.endsWith(`/applications/${DISCORD_APPLICATION_ID}/commands`) && (init?.method ?? "GET") === "GET") {
         return new Response(JSON.stringify([{ id: "entry-1", type: 4, name: "Launch", leaked: SECRET }]), { status: 200 });
@@ -120,20 +124,18 @@ describe("production command registration", () => {
       const health = await api("GET", "/api/health", { deploy });
       assert.equal(health.status, 200);
       const commands = health.json?.commands as {
-        guild_id: string;
         names: string[];
         http_status: number;
         deploy_id: string;
         at: string;
         step: string;
       };
-      assert.equal(commands.guild_id, GUILD);
       assert.deepEqual(commands.names, commandNames());
       assert.equal(commands.http_status, 200);
       assert.equal(commands.deploy_id, "deploy-commands");
       assert.equal(commands.step, "commands");
       assert.equal(Number.isNaN(Date.parse(commands.at)), false);
-      assert.deepEqual(Object.keys(commands).sort(), ["at", "deploy_id", "guild_id", "http_status", "names", "step"]);
+      assert.deepEqual(Object.keys(commands).sort(), ["at", "deploy_id", "http_status", "names", "step"]);
       assert.equal(health.json?.entry_point_handler, 1);
       assert.equal(health.json?.commands_skip, null);
       assert.equal(health.text.includes(SECRET), false);
@@ -143,7 +145,11 @@ describe("production command registration", () => {
       assert.equal(logged.includes(ACCESS), false);
       assert.match(logged, /command registration commands 200: start, scoreboard, leaderboard/);
       assert.match(logged, /command registration entry_point 200: launch/);
-      assert.equal(calls.filter((call) => call.method === "PUT" && call.url.endsWith("/commands") && !call.url.includes("/guilds/")).length, 0);
+      const guildPuts = calls.filter((call) => call.method === "PUT" && call.url.includes("/guilds/"));
+      assert.equal(guildPuts.length, 1);
+      assert.equal(guildPuts[0]?.url, `https://discord.com/api/v10/applications/${DISCORD_APPLICATION_ID}/guilds/${GUILD}/commands`);
+      assert.deepEqual(JSON.parse(guildPuts[0]?.body ?? "null"), []);
+      assert.match(logged, /command registration guild_cleanup 200/);
       const tokenCall = calls.find((call) => call.url === "https://discord.com/api/oauth2/token");
       assert.equal(tokenCall?.method, "POST");
       assert.equal(tokenCall?.body, "grant_type=client_credentials&scope=applications.commands.update");
@@ -154,7 +160,7 @@ describe("production command registration", () => {
       assert.equal(decoded.startsWith(`${DISCORD_APPLICATION_ID}:`), true);
       assert.equal(decoded.slice(DISCORD_APPLICATION_ID.length + 1) === SECRET, true);
       const put = calls.find((call) => call.method === "PUT");
-      assert.equal(put?.url, `https://discord.com/api/v10/applications/${DISCORD_APPLICATION_ID}/guilds/${GUILD}/commands`);
+      assert.equal(put?.url, `https://discord.com/api/v10/applications/${DISCORD_APPLICATION_ID}/commands`);
       assert.equal(put?.authorization === `Bearer ${ACCESS}`, true);
       assert.equal(put?.authorization?.includes(SECRET), false);
       assert.deepEqual(JSON.parse(put?.body ?? "null"), slashCommands);
@@ -254,9 +260,8 @@ describe("production command registration", () => {
       const gate = production("deploy-post");
       await Promise.all([ensureCommandsRegistered(gate), ensureCommandsRegistered(gate)]);
       assert.equal(calls.filter((call) => call.url.endsWith("/oauth2/token")).length, 1);
-      assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
+      assert.equal(calls.filter((call) => call.method === "PUT" && !call.url.includes("/guilds/")).length, 1);
       assert.equal(calls.filter((call) => call.method === "POST" && call.url.endsWith("/commands")).length, 1);
-      assert.equal(calls.filter((call) => call.method === "PUT" && !call.url.includes("/guilds/")).length, 0);
       const created = JSON.parse(calls.find((call) => call.method === "POST" && call.url.endsWith("/commands"))?.body ?? "null") as {
         type: number;
         handler: number;
@@ -281,7 +286,7 @@ describe("production command registration", () => {
       const method = init?.method ?? "GET";
       calls.push(`${method} ${url}`);
       if (url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: ACCESS }), { status: 200 });
-      if (method === "PUT") return new Response("{}", { status: allow ? 200 : 403 });
+      if (method === "PUT") return new Response("{}", { status: allow || url.includes("/guilds/") ? 200 : 403 });
       if (method === "GET") return new Response(JSON.stringify([{ id: "entry-1", type: 4 }]), { status: 200 });
       if (method === "PATCH") return new Response(JSON.stringify({ handler: 1 }), { status: 200 });
       return new Response("{}", { status: 500 });
@@ -328,9 +333,7 @@ describe("production command registration", () => {
     assert.equal(missingSecret.text.includes(GUILD), false);
     process.env.DISCORD_CLIENT_SECRET = SECRET;
     delete process.env.DISCORD_TEST_GUILD_ID;
-    const missingGuild = await api("GET", "/api/health", { deploy: production("deploy-missing") });
-    assert.equal(missingGuild.json?.commands_skip, "missing_config");
-    assert.equal(missingGuild.text.includes(SECRET), false);
+    assert.equal(commandsSkip(production("deploy-no-guild"), { secret: () => SECRET, guildId: () => undefined }), null);
   });
 
   it("does not open a direct connection or take the advisory lock while a retry is waiting", async () => {

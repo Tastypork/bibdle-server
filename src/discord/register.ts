@@ -20,7 +20,6 @@ export type DeployGate = {
 export const REGISTRATION_RETRY_MS = 5 * 60 * 1000;
 
 export type CommandRegistration = {
-  guild_id: string;
   names: string[];
   http_status: number;
   deploy_id: string;
@@ -35,6 +34,15 @@ type CredentialReaders = {
 };
 
 const GUILD_ID = /^\d{2,32}$/;
+
+/** Discord's command endpoint for this app. Commands registered here appear in every server that installs it. */
+export function globalCommandsUrl(): string {
+  return `${discordApiBase()}/applications/${DISCORD_APPLICATION_ID}/commands`;
+}
+
+export function guildCommandsUrl(guildId: string): string {
+  return `${discordApiBase()}/applications/${DISCORD_APPLICATION_ID}/guilds/${guildId}/commands`;
+}
 
 const completedDeploys = new Set<string>();
 const inflight = new Map<string, Promise<CommandsSkip | null>>();
@@ -58,9 +66,7 @@ export function resetCommandRegistrationMemory(): void {
 export function commandsSkip(gate: DeployGate | undefined, readers: CredentialReaders = readersFromEnv()): CommandsSkip | null {
   if (gate?.context !== "production") return "not_production";
   if (!gate.id?.trim()) return "no_deploy_id";
-  const secret = readers.secret();
-  const guildId = readers.guildId();
-  if (!secret || !guildId || !GUILD_ID.test(guildId)) return "missing_config";
+  if (!readers.secret()) return "missing_config";
   return null;
 }
 
@@ -86,14 +92,13 @@ function registeredAt(value: unknown): string | null {
 export async function latestCommandRegistration(): Promise<CommandRegistration | null> {
   const row = await sql().one<{
     deploy_id: string;
-    guild_id: string;
     names: unknown;
     http_status: number | string;
     step: unknown;
     entry_point_handler: number | null;
     registered_at: unknown;
   }>(
-    `SELECT deploy_id, guild_id, names, http_status, step, entry_point_handler, registered_at
+    `SELECT deploy_id, names, http_status, step, entry_point_handler, registered_at
      FROM command_registrations
      ORDER BY registered_at DESC, deploy_id DESC
      LIMIT 1`,
@@ -104,7 +109,6 @@ export async function latestCommandRegistration(): Promise<CommandRegistration |
   if (!at || !step) return null;
   const names = Array.isArray(row.names) ? row.names.filter((name): name is string => typeof name === "string") : [];
   return {
-    guild_id: row.guild_id,
     names,
     http_status: Number(row.http_status),
     deploy_id: row.deploy_id,
@@ -145,17 +149,28 @@ async function clientCredentials(secret: string): Promise<{ status: number; acce
   }
 }
 
-async function putGuildCommands(accessToken: string, guildId: string): Promise<number> {
-  const response = await fetch(`${discordApiBase()}/applications/${DISCORD_APPLICATION_ID}/guilds/${guildId}/commands`, {
+async function putCommands(accessToken: string, url: string, commands: unknown[]): Promise<number> {
+  const response = await fetch(url, {
     method: "PUT",
     headers: {
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json",
     },
-    body: JSON.stringify(slashCommands),
+    body: JSON.stringify(commands),
   });
   await discard(response);
   return response.status;
+}
+
+/** Guild commands shadow global ones, so a leftover test-guild copy is removed. Failure here does not fail registration. */
+async function clearGuildCommands(accessToken: string, guildId: string | undefined): Promise<void> {
+  if (!guildId || !GUILD_ID.test(guildId)) return;
+  try {
+    const status = await putCommands(accessToken, guildCommandsUrl(guildId), []);
+    console.log(`command registration guild_cleanup ${status}`);
+  } catch {
+    console.log("command registration guild_cleanup 0");
+  }
 }
 
 async function upsertEntryPoint(accessToken: string): Promise<{ status: number; handler: number | null }> {
@@ -163,7 +178,7 @@ async function upsertEntryPoint(accessToken: string): Promise<{ status: number; 
     authorization: `Bearer ${accessToken}`,
     "content-type": "application/json",
   };
-  const listed = await fetch(`${discordApiBase()}/applications/${DISCORD_APPLICATION_ID}/commands`, { headers });
+  const listed = await fetch(globalCommandsUrl(), { headers });
   if (!listed.ok) {
     await discard(listed);
     console.log(`command registration entry_point ${listed.status}: launch`);
@@ -180,8 +195,8 @@ async function upsertEntryPoint(accessToken: string): Promise<{ status: number; 
   }
   const saved = await fetch(
     existingId
-      ? `${discordApiBase()}/applications/${DISCORD_APPLICATION_ID}/commands/${existingId}`
-      : `${discordApiBase()}/applications/${DISCORD_APPLICATION_ID}/commands`,
+      ? `${globalCommandsUrl()}/${existingId}`
+      : globalCommandsUrl(),
     {
       method: existingId ? "PATCH" : "POST",
       headers,
@@ -211,7 +226,6 @@ function is2xx(status: number): boolean {
 
 async function storeRegistration(input: {
   deployId: string;
-  guildId: string;
   status: number;
   step: CommandStep;
   handler: number | null;
@@ -221,17 +235,16 @@ async function storeRegistration(input: {
   const names = commandNames();
   await sql().all(
     `INSERT INTO command_registrations (
-       deploy_id, guild_id, names, http_status, step, entry_point_handler, complete, registered_at
-     ) VALUES ($1, $2, $3::text[], $4, $5, $6, $7, $8)
+       deploy_id, names, http_status, step, entry_point_handler, complete, registered_at
+     ) VALUES ($1, $2::text[], $3, $4, $5, $6, $7)
      ON CONFLICT (deploy_id) DO UPDATE SET
-       guild_id = EXCLUDED.guild_id,
        names = EXCLUDED.names,
        http_status = EXCLUDED.http_status,
        step = EXCLUDED.step,
        entry_point_handler = EXCLUDED.entry_point_handler,
        complete = EXCLUDED.complete,
        registered_at = EXCLUDED.registered_at`,
-    [input.deployId, input.guildId, names, input.status, input.step, input.handler, input.complete, input.at.toISOString()],
+    [input.deployId, names, input.status, input.step, input.handler, input.complete, input.at.toISOString()],
   );
   console.log(`command registration ${input.step} ${input.status}: ${names.join(", ")}`);
 }
@@ -267,8 +280,7 @@ async function registerDeploy(deployId: string, readers: CredentialReaders, now:
       return;
     }
     const secret = readers.secret();
-    const guildId = readers.guildId();
-    if (!secret || !guildId || !GUILD_ID.test(guildId)) return;
+    if (!secret) return;
     let status = 0;
     let step: CommandStep = "token";
     let handler: number | null = null;
@@ -278,7 +290,7 @@ async function registerDeploy(deployId: string, readers: CredentialReaders, now:
       if (!token.accessToken) {
         status = token.status;
       } else {
-        status = await putGuildCommands(token.accessToken, guildId);
+        status = await putCommands(token.accessToken, globalCommandsUrl(), slashCommands);
         step = "commands";
         if (is2xx(status)) {
           const entry = await upsertEntryPoint(token.accessToken);
@@ -288,13 +300,14 @@ async function registerDeploy(deployId: string, readers: CredentialReaders, now:
           } else {
             handler = entry.handler;
             complete = true;
+            await clearGuildCommands(token.accessToken, readers.guildId());
           }
         }
       }
     } catch {
       status = 0;
     }
-    await storeRegistration({ deployId, guildId, status, step, handler, complete, at: now });
+    await storeRegistration({ deployId, status, step, handler, complete, at: now });
     if (complete) {
       completedDeploys.add(deployId);
       retryNotBefore.delete(deployId);
@@ -308,7 +321,7 @@ async function registerDeploy(deployId: string, readers: CredentialReaders, now:
  * Registers from the Netlify function deploy context. A non-production context,
  * a missing deploy id, or missing Discord config does not call Discord.
  * A failed attempt is retried at most once every five minutes until both the
- * guild PUT and the entry-point upsert return 2xx.
+ * global command PUT and the entry-point upsert return 2xx.
  */
 export async function ensureCommandsRegistered(
   gate?: DeployGate,

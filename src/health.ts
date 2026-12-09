@@ -144,7 +144,6 @@ export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
     if (registration) {
       entry_point_handler = registration.entry_point_handler;
       commands = {
-        guild_id: registration.guild_id,
         names: registration.names,
         http_status: registration.http_status,
         deploy_id: registration.deploy_id,

@@ -26,7 +26,7 @@ Secrets come only from the environment. `.env` is gitignored. Copy `.env.example
 | `BIBDLE_PUZZLE_KEY` | yes, to import puzzles | age identity (`AGE-SECRET-KEY-1...`). Never committed. |
 | `BIBDLE_SESSION_SECRET` | yes | HMAC key for Activity session tokens and practice tokens. |
 | `DATABASE_URL` | yes, for any route that reads or writes | Pooled Postgres URL. On Neon, the host contains `-pooler` and the query includes `sslmode=require`. |
-| `DISCORD_TEST_GUILD_ID` | register script only | Guild id for `npm run register-commands`. Not committed. |
+| `DISCORD_TEST_GUILD_ID` | optional | A guild that used to have guild-scoped commands. Registration clears that guild's copy so it does not shadow the global commands. Not committed. |
 | `BIBDLE_SCHEDULE_MIN_DAYS` | no | Fail import when fewer than this many days are scheduled ahead. Default 0 for this short test batch. Under 120 days is always a warning. |
 | `DISCORD_API_BASE` | no | Discord API origin. Default `https://discord.com/api/v10`. Tests point it at a fake server. |
 
@@ -61,7 +61,7 @@ npm run build
 
 `npm test` runs the unit, integration, and end-to-end tests against that Postgres. The end-to-end test signs fake Discord interactions and runs start, guesses, reveal, the result square, the per-server board, and the practice spoiler rule. `npm run build` typechecks, migrates when `DATABASE_URL` is set, and skips import when no key is present. With `DATABASE_URL` unset, the build skips both steps and still succeeds.
 
-`npm run dev` serves the API on port 8787. `npm run register-commands` registers `/start`, `/scoreboard`, and `/leaderboard` on `DISCORD_TEST_GUILD_ID` only.
+`npm run dev` serves the API on port 8787. `npm run register-commands` registers `/start`, `/scoreboard`, and `/leaderboard` globally, so they appear in every server that installs the app (Discord can take up to an hour to show new global commands). If `DISCORD_TEST_GUILD_ID` is set, it also clears that guild's old guild-scoped copy.
 
 ## Still needs the real Discord and Netlify setup
 
