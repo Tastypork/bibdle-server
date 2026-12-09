@@ -74,6 +74,43 @@ describe("Classic tiles", () => {
     assert.equal(none.find((tile) => tile.trait === "people")?.color, "green");
   });
 
+  it("scores a settled out-of-pool guess against a later Benjamin warrior", () => {
+    const abner = {
+      testament: "Old",
+      firstBook: "1 Samuel",
+      roles: ["Warrior"],
+      tribe: "Benjamin",
+      era: "United kingdom",
+      gender: "Male",
+    };
+    const dinah = trait({
+      id: "dinah",
+      firstBook: "Genesis",
+      roles: ["Other"],
+      tribe: "Hebrew",
+      era: "Patriarchs",
+      gender: "Female",
+    });
+    const tiles = classicTiles(abner, dinah, false);
+    const by = Object.fromEntries(tiles.map((tile) => [tile.trait, tile]));
+    assert.equal(by.testament?.color, "green");
+    assert.equal(by.testament?.value, "Old");
+    assert.equal(by.book?.color, "gray");
+    assert.equal(by.book?.value, "Genesis");
+    assert.equal(by.role?.color, "gray");
+    assert.equal(by.role?.value, "Other");
+    assert.equal(by.role?.not_stated, undefined);
+    assert.equal(by.people?.color, "gray");
+    assert.equal(by.people?.value, "Hebrew");
+    assert.equal(by.people?.not_stated, undefined);
+    assert.equal(by.era?.color, "gray");
+    assert.equal(by.era?.arrow, "down");
+    assert.equal(by.era?.value, "Patriarchs");
+    assert.equal(by.era?.not_stated, undefined);
+    assert.equal(by.gender?.color, "gray");
+    assert.equal(by.gender?.value, "Female");
+  });
+
   it("uses a gray Not stated tile when the text does not settle a trait", () => {
     const tiles = classicTiles(answer, trait({ roles: null, tribe: null, era: null }), false);
     for (const traitName of ["role", "people", "era"] as const) {

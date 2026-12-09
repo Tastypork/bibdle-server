@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { generateAgeIdentity, recipientStanzaTypes } from "../src/content/age.ts";
 import { extractRecipient } from "../src/content/age.ts";
 import { decryptGzipped } from "../src/content/layout.ts";
-import { importDirectory, scheduleMinDays } from "../src/content/import.ts";
+import { contentTreeHash, ensureImported, importDirectory, scheduleMinDays, TRAIT_IMPORT_REVISION } from "../src/content/import.ts";
 import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, encryptParts, mergeContentParts, modeFilesFromParts, partsFromModeFiles } from "../src/content/layout.ts";
 import { validateContent, type ModeFile } from "../src/content/validate.ts";
 import { ContentError } from "../src/errors.ts";
@@ -115,6 +115,57 @@ describe("age round trip", () => {
     }
     const count = await sql().one<{ count: number }>("SELECT count(*)::int AS count FROM puzzles");
     assert.ok(Number(count?.count) > 0);
+  });
+
+  it("keeps out-of-pool traits through ciphertext and re-reads them when the trait revision is old", async () => {
+    const { files } = buildCorpus();
+    const { identity, recipient } = await generateAgeIdentity();
+    const encrypted = await encryptParts(partsFromModeFiles(files), recipient);
+    const dir = await mkdtemp(path.join(tmpdir(), "bibdle-traits-"));
+    for (const [name, bytes] of encrypted) await writeFile(path.join(dir, name), bytes);
+    const hash = await contentTreeHash(dir);
+    const previousContent = process.env.BIBDLE_CONTENT_DIR;
+    const previousKey = process.env.BIBDLE_PUZZLE_KEY;
+    const previousMin = process.env.BIBDLE_SCHEDULE_MIN_DAYS;
+    process.env.BIBDLE_PUZZLE_KEY = identity;
+    process.env.BIBDLE_SCHEDULE_MIN_DAYS = "0";
+    process.env.BIBDLE_CONTENT_DIR = dir;
+    try {
+      await importDirectory(dir, { hash });
+      const stored = await sql().one<{ roles: string[] | null; tribe_or_nation: string | null; era: string | null; trait_revision: number }>(
+        `SELECT c.roles, c.tribe_or_nation, c.era, i.trait_revision
+         FROM characters c, content_imports i
+         WHERE c.id = 'dinah' AND i.content_hash = $1`,
+        [hash],
+      );
+      assert.deepEqual(stored?.roles, ["Other"]);
+      assert.equal(stored?.tribe_or_nation, "Hebrew");
+      assert.equal(stored?.era, "Patriarchs");
+      assert.equal(Number(stored?.trait_revision), TRAIT_IMPORT_REVISION);
+      const overlay = await sql().one<{ roles: string[] | null }>(`SELECT roles FROM characters WHERE id = 'heb-1'`);
+      assert.deepEqual(overlay?.roles, ["Prophet"]);
+
+      await sql().all(`UPDATE characters SET roles = NULL, tribe_or_nation = NULL, era = NULL WHERE id = 'dinah'`);
+      await sql().all(`UPDATE content_imports SET trait_revision = 0 WHERE content_hash = $1`, [hash]);
+      await ensureImported();
+      const restored = await sql().one<{ roles: string[] | null; tribe_or_nation: string | null; era: string | null; trait_revision: number }>(
+        `SELECT c.roles, c.tribe_or_nation, c.era, i.trait_revision
+         FROM characters c, content_imports i
+         WHERE c.id = 'dinah' AND i.content_hash = $1`,
+        [hash],
+      );
+      assert.deepEqual(restored?.roles, ["Other"]);
+      assert.equal(restored?.tribe_or_nation, "Hebrew");
+      assert.equal(restored?.era, "Patriarchs");
+      assert.equal(Number(restored?.trait_revision), TRAIT_IMPORT_REVISION);
+    } finally {
+      if (previousContent === undefined) delete process.env.BIBDLE_CONTENT_DIR;
+      else process.env.BIBDLE_CONTENT_DIR = previousContent;
+      if (previousKey === undefined) delete process.env.BIBDLE_PUZZLE_KEY;
+      else process.env.BIBDLE_PUZZLE_KEY = previousKey;
+      if (previousMin === undefined) delete process.env.BIBDLE_SCHEDULE_MIN_DAYS;
+      else process.env.BIBDLE_SCHEDULE_MIN_DAYS = previousMin;
+    }
   });
 
   it("commits the public recipient and skips import when the private key is unset", async () => {

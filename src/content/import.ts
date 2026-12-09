@@ -179,7 +179,11 @@ export async function upsertContent(content: ValidatedContent, hash?: string): P
     }
     await insertPuzzles(db, content.puzzles);
     if (hash) {
-      await db.all(`INSERT INTO content_imports (content_hash) VALUES ($1) ON CONFLICT DO NOTHING`, [hash]);
+      await db.all(
+        `INSERT INTO content_imports (content_hash, trait_revision) VALUES ($1, $2)
+         ON CONFLICT (content_hash) DO UPDATE SET trait_revision = EXCLUDED.trait_revision`,
+        [hash, TRAIT_IMPORT_REVISION],
+      );
     }
   });
 }
@@ -234,6 +238,12 @@ let memoryHash: string | undefined;
 let missingKeyLogged = false;
 let portraitErrorLogged = false;
 
+/**
+ * Bump when character-trait parsing changes. The ciphertext hash stays the
+ * same, and this makes the next boot read those traits into `characters` again.
+ */
+export const TRAIT_IMPORT_REVISION = 1;
+
 /** Decrypt and upsert when this deploy's ciphertext is not in the database yet. */
 export async function ensureImported(): Promise<void> {
   const dir = contentDirectory();
@@ -248,12 +258,18 @@ export async function ensureImported(): Promise<void> {
   }
   if (files.length > 0) {
     const hash = await contentTreeHash(dir);
-    if (memoryHash !== hash) {
+    const stamp = `${hash}:${TRAIT_IMPORT_REVISION}`;
+    if (memoryHash !== stamp) {
       await withImportLock(async () => {
-        if (memoryHash === hash) return;
-        const existing = await sql().one(`SELECT 1 AS ok FROM content_imports WHERE content_hash = $1`, [hash]);
-        if (!existing) await importDirectory(dir, { hash });
-        memoryHash = hash;
+        if (memoryHash === stamp) return;
+        const existing = await sql().one<{ trait_revision: number | null }>(
+          `SELECT trait_revision FROM content_imports WHERE content_hash = $1`,
+          [hash],
+        );
+        if (!existing || Number(existing.trait_revision ?? 0) < TRAIT_IMPORT_REVISION) {
+          await importDirectory(dir, { hash });
+        }
+        memoryHash = stamp;
       });
     }
   }
