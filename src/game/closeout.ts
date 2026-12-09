@@ -3,11 +3,11 @@ import { env } from "../env.ts";
 import { DiscordApi, DiscordHttpError, logDiscordFailure } from "../discord/api.ts";
 import { CHANNEL_IMAGE_FILENAME, channelTitle, renderChannelImage, type ChannelCard } from "../discord/channel-image.ts";
 import { panelsFromRows, playButtonRow } from "../discord/live.ts";
+import { playerFacingName } from "../content/character-pool.ts";
 import { ensureImported } from "../content/import.ts";
 import { MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import { laDateString, laHour } from "../time.ts";
 import { scoreGame } from "./scoring.ts";
-import { characterDisplayName } from "./names.ts";
 import { asPayload } from "./service.ts";
 import type { Entry, Feedback, PuzzlePayload } from "./types.ts";
 import { formatRows, scoreboard, serverStreak } from "./boards.ts";
@@ -166,10 +166,10 @@ async function answerLines(day: string): Promise<string[]> {
 }
 
 function answerText(payload: PuzzlePayload): string {
-  if (payload.kind === "classic") return payload.displayName?.trim() || characterDisplayName(payload.characterId, payload.name);
-  if (payload.kind === "emoji") return payload.name;
+  if (payload.kind === "classic") return payload.displayName?.trim() || playerFacingName(payload.characterId, payload.name);
+  if (payload.kind === "emoji") return playerFacingName(payload.characterId, payload.name);
   if (payload.kind === "quote") {
-    const name = payload.displayName?.trim() || characterDisplayName(payload.speakerId, payload.speakerName);
+    const name = payload.displayName?.trim() || playerFacingName(payload.speakerId, payload.speakerName);
     return `${name} (${payload.ref})`;
   }
   if (payload.kind === "verse") return payload.ref;

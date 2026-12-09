@@ -186,9 +186,16 @@ export async function upsertContent(content: ValidatedContent, hash?: string): P
   });
 }
 
-export async function importPlaintext(files: ModeFile[], options?: { today?: string; minDays?: number; hash?: string }): Promise<string[]> {
+export async function importPlaintext(
+  files: ModeFile[],
+  options?: { today?: string; minDays?: number; hash?: string; requirePool?: boolean },
+): Promise<string[]> {
   const today = options?.today ?? laDateString(new Date());
-  const content = validateContent(files, { today, minDays: options?.minDays ?? scheduleMinDays() });
+  const content = validateContent(files, {
+    today,
+    minDays: options?.minDays ?? scheduleMinDays(),
+    requirePool: options?.requirePool ?? false,
+  });
   for (const warning of content.warnings) console.warn(warning);
   await upsertContent(content, options?.hash);
   return content.warnings;
@@ -211,7 +218,7 @@ async function readCiphertext(dir: string, names: readonly string[]): Promise<Ma
   return files;
 }
 
-export async function importDirectory(dir: string, options?: { hash?: string }): Promise<string[]> {
+export async function importDirectory(dir: string, options?: { hash?: string; requirePool?: boolean }): Promise<string[]> {
   const identity = env("BIBDLE_PUZZLE_KEY");
   if (!identity) throw new Error("Missing environment variable BIBDLE_PUZZLE_KEY");
   const batches = await contentBatches(dir);
@@ -232,7 +239,10 @@ export async function importDirectory(dir: string, options?: { hash?: string }):
   const merged = mergeContentParts(parts);
   const triviaProblems = await attachTrivia(dir, merged, identity);
   if (triviaProblems.length > 0) throw new ContentError(triviaProblems);
-  return importPlaintext(modeFilesFromParts(merged), { hash: options?.hash });
+  return importPlaintext(modeFilesFromParts(merged), {
+    hash: options?.hash,
+    requirePool: options?.requirePool ?? true,
+  });
 }
 
 async function attachTrivia(dir: string, parts: ContentParts, identity: string): Promise<string[]> {

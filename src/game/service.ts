@@ -3,10 +3,11 @@ import { isUniqueViolation, sql, tx, type Sql } from "../db.ts";
 import { maxGuesses, publicMode, MODE_ORDER, type Mode } from "../modes.ts";
 import { laDateString, nextLaMidnightUtc } from "../time.ts";
 import { applyGuess, presentGame } from "./engine.ts";
+import { loadRoster, personKey, traitMap } from "./roster.ts";
 import { withPortrait } from "../portraits.ts";
 import { scoreGame } from "./scoring.ts";
 import { dailyStreak, gameStreak, perfectStreak, solveStreak, type FinishedDay, type PuzzleDay } from "./streaks.ts";
-import type { Entry, Feedback, GameView, PuzzlePayload, StreakView, TraitCharacter } from "./types.ts";
+import type { Entry, Feedback, GameView, PuzzlePayload, StreakView } from "./types.ts";
 
 type GameRow = {
   id: string;
@@ -27,16 +28,6 @@ type PuzzleRow = {
   payload: PuzzlePayload | string;
 };
 
-type CharacterRow = {
-  id: string;
-  testament: string | null;
-  first_book: string | null;
-  roles: string[] | null;
-  tribe_or_nation: string | null;
-  era: string | null;
-  gender: string | null;
-};
-
 export function asPayload(value: unknown): PuzzlePayload {
   if (typeof value === "string") return JSON.parse(value) as PuzzlePayload;
   return value as PuzzlePayload;
@@ -45,29 +36,6 @@ export function asPayload(value: unknown): PuzzlePayload {
 function asFeedback(value: unknown): Feedback {
   if (typeof value === "string") return JSON.parse(value) as Feedback;
   return value as Feedback;
-}
-
-function toTrait(row: CharacterRow): TraitCharacter {
-  return {
-    id: row.id,
-    testament: row.testament,
-    firstBook: row.first_book,
-    roles: row.roles,
-    tribe: row.tribe_or_nation,
-    era: row.era,
-    gender: row.gender,
-  };
-}
-
-async function traitsFor(db: Sql, ids: string[]): Promise<Map<string, TraitCharacter>> {
-  const unique = [...new Set(ids.filter(Boolean))];
-  if (unique.length === 0) return new Map();
-  const rows = await db.all<CharacterRow>(
-    `SELECT id, testament, first_book, roles, tribe_or_nation, era, gender
-     FROM characters WHERE id = ANY($1::text[])`,
-    [unique],
-  );
-  return new Map(rows.map((row) => [row.id, toTrait(row)]));
 }
 
 async function streakFor(db: Sql, playerId: string, mode: Mode, today: string): Promise<StreakView> {
@@ -244,8 +212,10 @@ async function submitOnce(input: GuessInput): Promise<SubmittedGuess> {
     if (entries.length >= maxGuesses(input.mode)) throw new ApiError(409, "game_finished", "This game is already finished.");
 
     const payload = asPayload(game.snapshot);
-    const characters = await traitsFor(db, input.mode === "verse" || input.mode === "shakespeare" ? [] : [input.guess]);
-    const applied = applyGuess(payload, entries, input.guess, characters);
+    const characterGame = input.mode === "classic" || input.mode === "quote" || input.mode === "emoji";
+    const roster = characterGame ? await loadRoster(db) : [];
+    const characters = characterGame ? traitMap(roster, [input.guess]) : new Map();
+    const applied = applyGuess(payload, entries, input.guess, characters, characterGame ? personKey(roster) : undefined);
     if (!applied.ok) {
       const status = applied.code === "game_finished" ? 409 : 400;
       throw new ApiError(status, applied.code, applied.message);

@@ -81,7 +81,11 @@ try {
       shakespeare: index === 0 ? shakespeare : "",
     })),
   );
-  validateContent(modeFilesFromParts(merged), { today: laDateString(new Date()), minDays: scheduleMinDays() });
+  validateContent(modeFilesFromParts(merged), {
+    today: laDateString(new Date()),
+    minDays: scheduleMinDays(),
+    requirePool: true,
+  });
 } catch (error) {
   if (error instanceof ContentError) {
     console.log(formatContentReport(error.problems));

@@ -1,8 +1,8 @@
 import { bookById } from "../content/books.ts";
+import { playerFacingName, poolById } from "../content/character-pool.ts";
 import { maxGuesses, publicMode, type Mode } from "../modes.ts";
 import { classicTiles, verseTile } from "./feedback.ts";
 import { firstLetterOf, letterMask } from "./letters.ts";
-import { characterDisplayName } from "./names.ts";
 import { resultLabel, scoreGame } from "./scoring.ts";
 import type {
   ClassicPayload,
@@ -36,6 +36,7 @@ export function applyGuess(
   prior: Entry[],
   guess: string,
   characters: Map<string, TraitCharacter>,
+  personOf: (id: string) => string = (id) => id,
 ): Applied | Reject {
   const mode = payload.kind;
   if (alreadyFinished(mode, prior)) {
@@ -46,11 +47,15 @@ export function applyGuess(
     return { ok: false, code: "invalid_guess", message: "Choose a guess from the list." };
   }
 
-  if (mode !== "shakespeare" && prior.some((entry) => entry.guess === trimmed)) {
+  const repeated =
+    mode === "classic" || mode === "quote" || mode === "emoji"
+      ? prior.some((entry) => personOf(entry.guess) === personOf(trimmed))
+      : mode !== "shakespeare" && prior.some((entry) => entry.guess === trimmed);
+  if (repeated) {
     return { ok: false, code: "invalid_guess", message: "You already guessed that." };
   }
 
-  const feedback = feedbackFor(payload, trimmed, prior.length, characters);
+  const feedback = feedbackFor(payload, trimmed, prior.length, characters, personOf);
   if (!feedback) {
     return { ok: false, code: "invalid_guess", message: rejectionMessage(payload) };
   }
@@ -70,16 +75,24 @@ function rejectionMessage(payload: PuzzlePayload): string {
   return "That name is not on the list.";
 }
 
+function characterAnswer(payload: PuzzlePayload): string | null {
+  if (payload.kind === "classic" || payload.kind === "emoji") return payload.characterId;
+  if (payload.kind === "quote") return payload.speakerId;
+  return null;
+}
+
 function feedbackFor(
   payload: PuzzlePayload,
   guess: string,
   index: number,
   characters: Map<string, TraitCharacter>,
+  personOf: (id: string) => string,
 ): Feedback | null {
   if (payload.kind === "classic") {
-    const known = characters.has(guess) || guess === payload.characterId;
+    const answer = characterAnswer(payload) ?? "";
+    const known = characters.has(guess) || poolById(guess) !== undefined || personOf(guess) === personOf(answer);
     if (!known) return null;
-    const same = guess === payload.characterId;
+    const same = personOf(guess) === personOf(answer);
     const trait = characters.get(guess) ?? {
       id: guess,
       testament: null,
@@ -102,12 +115,16 @@ function feedbackFor(
     return { type: "classic", correct: same, traits };
   }
   if (payload.kind === "quote") {
-    if (!characters.has(guess) && guess !== payload.speakerId) return null;
-    return { type: "quote", correct: guess === payload.speakerId };
+    const answer = payload.speakerId;
+    const known = characters.has(guess) || poolById(guess) !== undefined || personOf(guess) === personOf(answer);
+    if (!known) return null;
+    return { type: "quote", correct: personOf(guess) === personOf(answer) };
   }
   if (payload.kind === "emoji") {
-    if (!characters.has(guess) && guess !== payload.characterId) return null;
-    return { type: "emoji", correct: guess === payload.characterId };
+    const answer = payload.characterId;
+    const known = characters.has(guess) || poolById(guess) !== undefined || personOf(guess) === personOf(answer);
+    if (!known) return null;
+    return { type: "emoji", correct: personOf(guess) === personOf(answer) };
   }
   if (payload.kind === "verse") {
     const book = bookById(guess);
@@ -137,11 +154,11 @@ function wrongAt(entries: Entry[], index: number): boolean {
 }
 
 function classicShown(payload: ClassicPayload): string {
-  return payload.displayName?.trim() || characterDisplayName(payload.characterId, payload.name);
+  return payload.displayName?.trim() || playerFacingName(payload.characterId, payload.name);
 }
 
 function quoteShown(payload: QuotePayload): string {
-  return payload.displayName?.trim() || characterDisplayName(payload.speakerId, payload.speakerName);
+  return payload.displayName?.trim() || playerFacingName(payload.speakerId, payload.speakerName);
 }
 
 export function hintsFor(payload: PuzzlePayload, entries: Entry[]): Hint[] {
@@ -205,7 +222,7 @@ export function revealFor(payload: PuzzlePayload, entries: Entry[], finished: bo
   }
   if (payload.kind === "emoji") {
     return {
-      answer: payload.name,
+      answer: playerFacingName(payload.characterId, payload.name),
       ...(payload.eventRef ? { reference: payload.eventRef } : {}),
       character_id: payload.characterId,
       emoji: payload.emoji,

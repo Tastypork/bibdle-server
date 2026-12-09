@@ -13,6 +13,7 @@ const CENSUS_TRIVIA_IDS: Readonly<Record<string, string>> = {
   "mary-1": "mary",
   "mary-3": "mary-of-bethany",
   "jesus-1": "jesus",
+  saul: "saul-king",
 };
 
 export const TRIVIA_CIPHERTEXT = "trivia.classic.json.gz.age";
