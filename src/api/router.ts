@@ -1,12 +1,13 @@
 import { newSession, readToken, type SessionClaims } from "../auth/tokens.ts";
-import { ensureMembership, markHelpSeen, noteLaunch, upsertPlayer, type PlayerRow } from "../auth/players.ts";
+import { playerLabel, readMemberName } from "../auth/names.ts";
+import { ensureMembership, markHelpSeen, noteLaunch, rememberAccountName, upsertPlayer, type PlayerRow } from "../auth/players.ts";
 import { bookGuessList } from "../content/books.ts";
 import { publicCharacterGuessList } from "../content/character-pool.ts";
 import { contentHashOf } from "../content/guess-list.ts";
 import { ensureImported } from "../content/import.ts";
 import { ensureCommandsRegistered } from "../discord/register.ts";
 import { databaseUrl, postgresConfig, sql } from "../db.ts";
-import { DiscordApi } from "../discord/api.ts";
+import { DiscordApi, DiscordHttpError } from "../discord/api.ts";
 import { handleInteraction } from "../discord/interactions.ts";
 import { isDirectChannel, refreshLiveEmbed } from "../discord/live.ts";
 import { env, requireEnv } from "../env.ts";
@@ -14,7 +15,7 @@ import { ApiError, DbNotConfiguredError } from "../errors.ts";
 import { apiError, json } from "../http.ts";
 import { leaderboard, scoreboard } from "../game/boards.ts";
 import { practiceGuess, nextPractice } from "../game/practice.ts";
-import { dayState, getGame, submitGuess } from "../game/service.ts";
+import { dayIsComplete, dayState, getGame, submitGuess } from "../game/service.ts";
 import { dailyPortrait, practicePortrait } from "../portraits.ts";
 import { isPng, shareCard } from "../game/share.ts";
 import { healthReport } from "../health.ts";
@@ -142,7 +143,13 @@ async function requirePlayer(request: Request): Promise<{ session: SessionClaims
   return { session, player };
 }
 
-async function requireMember(session: SessionClaims, playerId: string, guildId: string | undefined, required: boolean): Promise<void> {
+async function requireMember(
+  session: SessionClaims,
+  playerId: string,
+  guildId: string | undefined,
+  required: boolean,
+  channelId?: string,
+): Promise<void> {
   if (!guildId) {
     if (required) throw new ApiError(400, "no_guild", "Leaderboards exist only in servers.");
     return;
@@ -152,17 +159,43 @@ async function requireMember(session: SessionClaims, playerId: string, guildId: 
     session.sid,
     guildId,
   ]);
-  if (seen) return;
-  const member = await new DiscordApi().guildMember(session.accessToken, guildId);
-  if (!member) {
-    await sql().all(`UPDATE memberships SET active = false WHERE guild_id = $1 AND player_id = $2`, [guildId, playerId]);
-    throw new ApiError(403, "not_member", "You are not a member of that server.");
+  let names = undefined as ReturnType<typeof readMemberName>;
+  try {
+    const member = await new DiscordApi().guildMember(session.accessToken, guildId);
+    if (!member) {
+      if (!seen) {
+        await sql().all(`UPDATE memberships SET active = false WHERE guild_id = $1 AND player_id = $2`, [guildId, playerId]);
+        throw new ApiError(403, "not_member", "You are not a member of that server.");
+      }
+    } else {
+      names = readMemberName(member);
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (!seen) throw error instanceof DiscordHttpError ? error : new ApiError(403, "not_member", "You are not a member of that server.");
   }
-  await ensureMembership(guildId, playerId);
-  await sql().all(
-    `INSERT INTO session_guilds (session_id, guild_id, player_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-    [session.sid, guildId, playerId],
-  );
+  if (names) await rememberAccountName(playerId, names);
+  // A wiped guild, launch channel, or membership is recreated from this request.
+  // A session that was already checked still counts when Discord cannot be reached.
+  await ensureMembership(guildId, playerId, {
+    channelId,
+    ...(names ? { nickname: names.nickname } : {}),
+  });
+  if (!seen) {
+    await sql().all(
+      `INSERT INTO session_guilds (session_id, guild_id, player_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+      [session.sid, guildId, playerId],
+    );
+  }
+}
+
+/** An open of the app refreshes the board unless today's five games are already finished. */
+async function refreshUnlessComplete(playerId: string, guildId: string, channelId: string): Promise<void> {
+  if (!env("DISCORD_BOT_TOKEN")) return;
+  if (await dayIsComplete(playerId, guildId)) return;
+  await refreshLiveEmbed(guildId, channelId, { playerId }).catch((error) => {
+    console.error(error instanceof Error ? error.name : "embed");
+  });
 }
 
 function modeOr404(value: string): Mode {
@@ -180,9 +213,9 @@ async function authDiscord(request: Request): Promise<Response> {
     throw new ApiError(401, "unauthorized", "Sign in with Discord to play.");
   });
   const user = await discord.currentUser(token.access_token);
-  const name = user.global_name || user.username;
+  const name = playerLabel({ globalName: user.global_name, username: user.username, inGuild: false });
   const avatar = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : null;
-  await upsertPlayer(user.id, name, avatar);
+  await upsertPlayer(user.id, name, avatar, user.username);
   const session = newSession({
     discordUserId: user.id,
     name,
@@ -202,8 +235,9 @@ async function getDay(request: Request, url: URL): Promise<Response> {
   const { session, player } = await requirePlayer(request);
   const guildId = stringField(url, undefined, "guild_id");
   const channelId = stringField(url, undefined, "channel_id");
-  await requireMember(session, player.id, guildId, false);
+  await requireMember(session, player.id, guildId, false, channelId);
   if (guildId && channelId) await noteLaunch(guildId, channelId);
+  if (guildId && channelId) await refreshUnlessComplete(player.id, guildId, channelId);
   return json(await dayState(player.id, guildId ?? ""));
 }
 
@@ -226,8 +260,9 @@ async function getOneGame(request: Request, url: URL, game: string): Promise<Res
   const { session, player } = await requirePlayer(request);
   const guildId = stringField(url, undefined, "guild_id");
   const channelId = stringField(url, undefined, "channel_id");
-  await requireMember(session, player.id, guildId, false);
+  await requireMember(session, player.id, guildId, false, channelId);
   if (guildId && channelId) await noteLaunch(guildId, channelId);
+  if (guildId && channelId) await refreshUnlessComplete(player.id, guildId, channelId);
   return json(await getGame(player.id, guildId ?? "", mode));
 }
 
@@ -239,16 +274,17 @@ async function postGuess(request: Request, game: string, context: RequestContext
   const guildId = stringField(new URL(request.url), body, "guild_id");
   const channelId = stringField(new URL(request.url), body, "channel_id");
   const channelType = body.channel_type;
-  await requireMember(session, player.id, guildId, false);
-  if (guildId && !isDirectChannel(channelType)) await noteLaunch(guildId, channelId);
+  const direct = isDirectChannel(channelType);
+  await requireMember(session, player.id, guildId, false, direct ? undefined : channelId);
+  if (guildId && !direct) await noteLaunch(guildId, channelId);
   const index = body.index;
   if (typeof index !== "number") throw new ApiError(409, "bad_index", "Guesses must use the next index.");
   const rawGuess = mode === "shakespeare" ? (body.answer ?? body.guess_id) : body.guess_id;
   const guess = typeof rawGuess === "string" ? rawGuess : "";
   if (!guess) throw new ApiError(400, "invalid_guess", "Choose a guess from the list.");
   const submitted = await submitGuess({ playerId: player.id, guildId: guildId ?? "", mode, index, guess });
-  if (submitted.refreshLive && guildId && channelId && !isDirectChannel(channelType) && env("DISCORD_BOT_TOKEN")) {
-    const task = refreshLiveEmbed(guildId, channelId).catch((error) => {
+  if (submitted.refreshLive && guildId && channelId && !direct && env("DISCORD_BOT_TOKEN")) {
+    const task = refreshLiveEmbed(guildId, channelId, { playerId: player.id }).catch((error) => {
       console.error(error instanceof Error ? error.name : "embed");
     });
     if (context.waitUntil) context.waitUntil(task);
@@ -300,7 +336,7 @@ async function postPracticeGuess(request: Request, game: string): Promise<Respon
 async function getScoreboard(request: Request, url: URL): Promise<Response> {
   const { session, player } = await requirePlayer(request);
   const guildId = stringField(url, undefined, "guild_id");
-  await requireMember(session, player.id, guildId, true);
+  await requireMember(session, player.id, guildId, true, stringField(url, undefined, "channel_id"));
   const which = url.searchParams.get("day") === "yesterday" ? "yesterday" : "today";
   return json(await scoreboard(guildId as string, which));
 }
@@ -308,7 +344,7 @@ async function getScoreboard(request: Request, url: URL): Promise<Response> {
 async function getLeaderboard(request: Request, url: URL): Promise<Response> {
   const { session, player } = await requirePlayer(request);
   const guildId = stringField(url, undefined, "guild_id");
-  await requireMember(session, player.id, guildId, true);
+  await requireMember(session, player.id, guildId, true, stringField(url, undefined, "channel_id"));
   const requested = url.searchParams.get("period") ?? "week";
   const period = requested === "today" || requested === "month" || requested === "all" ? requested : "week";
   return json(await leaderboard(guildId as string, period));
@@ -322,7 +358,7 @@ async function postShare(request: Request): Promise<Response> {
   const game = String(form.get("game") ?? "");
   if (isDirectChannel(form.get("channel_type"))) return json({ share: "client" });
   if (!guildId) throw new ApiError(400, "no_guild", "Share a card from a server channel.");
-  await requireMember(session, player.id, guildId, true);
+  await requireMember(session, player.id, guildId, true, channelId);
   const image = form.get("image");
   if (!(image instanceof File)) throw new ApiError(400, "invalid_guess", "The card must be a PNG.");
   const bytes = new Uint8Array(await image.arrayBuffer());

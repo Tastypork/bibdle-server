@@ -1,4 +1,5 @@
-import { ensureMembership, noteLaunch, upsertPlayer } from "../auth/players.ts";
+import { playerLabel } from "../auth/names.ts";
+import { ensureMembership, upsertPlayer, type PlayerRow } from "../auth/players.ts";
 import { ensureImported } from "../content/import.ts";
 import { ensureCommandsRegistered, type DeployGate } from "./register.ts";
 import { databaseUrl, postgresConfig, sql } from "../db.ts";
@@ -6,6 +7,7 @@ import { json, text } from "../http.ts";
 import { DbNotConfiguredError } from "../errors.ts";
 import { env } from "../env.ts";
 import { formatRows, leaderboard, scoreboard } from "../game/boards.ts";
+import { dayIsComplete } from "../game/service.ts";
 import { boxEmoji, MODE_LABEL, MODE_ORDER, parseMode } from "../modes.ts";
 import { addDays, laDateString } from "../time.ts";
 import { DiscordApi, silenceMentions, type DiscordUser } from "./api.ts";
@@ -74,23 +76,44 @@ export async function handleInteraction(
   return json({ type: 5 });
 }
 
+function interactionChannel(interaction: Interaction): { guildId?: string; channelId?: string; direct: boolean } {
+  const channelId = interaction.channel?.id || interaction.channel_id;
+  return {
+    guildId: interaction.guild_id,
+    channelId,
+    direct: isDirectChannel(interaction.channel?.type),
+  };
+}
+
+/** Account name on the player, server nickname on the membership. Both paths use playerLabel. */
+async function rememberInteractionPlayer(interaction: Interaction): Promise<PlayerRow | undefined> {
+  const user = interaction.member?.user ?? interaction.user;
+  if (!user?.id || !user.username) return undefined;
+  const avatar = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : null;
+  const player = await upsertPlayer(
+    user.id,
+    playerLabel({ globalName: user.global_name, username: user.username, inGuild: false }),
+    avatar,
+    user.username,
+  );
+  const { guildId, channelId, direct } = interactionChannel(interaction);
+  if (guildId && !direct) {
+    await ensureMembership(guildId, player.id, {
+      channelId,
+      ...(interaction.member ? { nickname: interaction.member.nick ?? null } : {}),
+    });
+  }
+  return player;
+}
+
 async function launchSideEffects(interaction: Interaction, deploy?: DeployGate): Promise<void> {
   await ensureCommandsRegistered(deploy);
   await ensureImported();
-  const user = interaction.member?.user ?? interaction.user;
-  if (!user) return;
-  const display = interaction.member?.nick || user.global_name || user.username;
-  const avatar = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : null;
-  const player = await upsertPlayer(user.id, display, avatar);
-  const guildId = interaction.guild_id;
-  const channelId = interaction.channel_id;
-  const direct = isDirectChannel(interaction.channel?.type);
-  if (guildId && !direct) {
-    await noteLaunch(guildId, channelId);
-    await ensureMembership(guildId, player.id);
-  }
-  if (guildId && channelId && !direct && env("DISCORD_BOT_TOKEN")) {
-    await refreshLiveEmbed(guildId, channelId, { interactionToken: interaction.token }).catch((error) => {
+  const player = await rememberInteractionPlayer(interaction);
+  if (!player) return;
+  const { guildId, channelId, direct } = interactionChannel(interaction);
+  if (guildId && channelId && !direct && env("DISCORD_BOT_TOKEN") && !(await dayIsComplete(player.id, guildId))) {
+    await refreshLiveEmbed(guildId, channelId, { interactionToken: interaction.token, playerId: player.id }).catch((error) => {
       console.error(error instanceof Error ? error.name : "embed");
     });
   }
@@ -99,22 +122,14 @@ async function launchSideEffects(interaction: Interaction, deploy?: DeployGate):
 async function commandBody(interaction: Interaction, deploy?: DeployGate): Promise<unknown> {
   await ensureCommandsRegistered(deploy);
   await ensureImported();
-  const user = interaction.member?.user ?? interaction.user;
-  if (!user) return { content: "Bibdle couldn't tell who sent that." };
-  const display = interaction.member?.nick || user.global_name || user.username;
-  const avatar = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : null;
-  const player = await upsertPlayer(user.id, display, avatar);
-  const guildId = interaction.guild_id;
-  const channelId = interaction.channel_id;
-  if (guildId) {
-    await noteLaunch(guildId, channelId);
-    await ensureMembership(guildId, player.id);
-  }
+  const player = await rememberInteractionPlayer(interaction);
+  if (!player) return { content: "Bibdle couldn't tell who sent that." };
+  const { guildId, channelId, direct } = interactionChannel(interaction);
   const name = interaction.data?.name;
 
   if (name === "start") {
-    if (guildId && channelId && !isDirectChannel(interaction.channel?.type) && env("DISCORD_BOT_TOKEN")) {
-      await refreshLiveEmbed(guildId, channelId, { interactionToken: interaction.token }).catch((error) => {
+    if (guildId && channelId && !direct && env("DISCORD_BOT_TOKEN") && !(await dayIsComplete(player.id, guildId))) {
+      await refreshLiveEmbed(guildId, channelId, { interactionToken: interaction.token, playerId: player.id }).catch((error) => {
         console.error(error instanceof Error ? error.name : "embed");
       });
     }

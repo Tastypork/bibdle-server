@@ -207,7 +207,7 @@ describe("bot channel posts", () => {
         const guess = await api("POST", "/api/game/classic/guess", { token, guild: "111", body: { index, guess_id: guessId } });
         assert.equal(guess.status, 200, guess.text);
       }
-      assert.equal(channelEdits(mock.hits, "222").length, 3);
+      assert.equal(channelEdits(mock.hits, "222").length, 4);
       assert.equal(mock.hits.some((hit) => hit.path.includes("/channels/") && hit.body.includes(ANSWER_NAME)), false);
       const row = await sql().one<{ message_id: string }>(
         `SELECT message_id FROM live_embeds WHERE guild_id = '111' AND channel_id = '222'`,
@@ -380,7 +380,7 @@ describe("bot channel posts", () => {
       assert.equal(solved.status, 200, solved.text);
       await publishLiveEmbed("111", "222", now);
       await publishLiveEmbed("111", "222", now);
-      assert.equal(slow.hits.length, 1);
+      assert.equal(channelPosts(slow.hits, "222").length, 1);
       const waiting = await sql().one<{ dirty: boolean; held: boolean; message_id: string | null }>(
         `SELECT dirty, lease_until > now() AS held, message_id FROM live_embeds WHERE guild_id = '111' AND channel_id = '222'`,
       );
@@ -526,6 +526,11 @@ describe("bot channel posts", () => {
         assert.equal(channelPosts(mock.hits).length, 1);
         assert.equal(webhookPosts(mock.hits).length, 1);
         assert.equal(channelEdits(mock.hits).length, 0);
+        const stored = await sql().one<{ message_id: string }>(
+          `SELECT message_id FROM live_embeds WHERE channel_id = $1`,
+          [`ch-${code}`],
+        );
+        assert.equal(stored?.message_id, "follow-up");
       } finally {
         await mock.close();
       }
@@ -709,16 +714,28 @@ describe("bot channel posts", () => {
       assert.deepEqual(await response.json(), { type: 12 });
       const health = await api("GET", "/api/health");
       assert.equal(health.status, 200);
-      const posts = health.json?.channel_posts as { live_embeds_today: number; recap_posted: number; recap_skipped: number };
+      const posts = health.json?.channel_posts as {
+        live_embeds_today: number;
+        live_ok: number;
+        live_failed: number;
+        last_live: { op: string; http_status: number; code: number | null; message: string | null; at: string } | null;
+        recap_posted: number;
+        recap_skipped: number;
+      };
       assert.equal(typeof posts.live_embeds_today, "number");
+      assert.equal(typeof posts.live_ok, "number");
+      assert.equal(typeof posts.live_failed, "number");
       assert.equal(typeof posts.recap_posted, "number");
       assert.equal(typeof posts.recap_skipped, "number");
+      assert.ok(posts.live_failed >= 1);
+      assert.equal(posts.last_live?.op, "fallback");
+      assert.equal(posts.last_live?.http_status, 200);
       const logged = lines.join("\n");
       for (const canary of [bot, interaction, bot.slice(0, 18)]) {
         assert.equal(logged.includes(canary), false, canary);
         assert.equal(health.text.includes(canary), false, canary);
       }
-      assert.equal(logged.includes("Missing Permissions"), false);
+      assert.match(logged, /discord live-post 403 50013 no-message Missing Permissions/);
       assert.equal(health.text.includes("thread"), false);
       assert.equal(health.text.includes("msg-"), false);
     } finally {

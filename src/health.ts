@@ -9,6 +9,7 @@ import {
   type DeployGate,
 } from "./discord/register.ts";
 import { env } from "./env.ts";
+import { sanitizeDiscordMessage } from "./discord/error-detail.ts";
 import { laDateString } from "./time.ts";
 
 /** Names only. The handler reports whether each variable is set, never its value. */
@@ -44,24 +45,79 @@ export type HealthReport = {
   entry_point_handler: number | null;
   /** Why this request did not register commands. Null when registration may run. */
   commands_skip: CommandsSkip | null;
-  /** Counts only. No channel ids, message ids, or tokens. */
+  /** Counts and the latest sanitized live-post outcome. No channel ids, message ids, guild ids, or tokens. */
   channel_posts: {
     live_embeds_today: number | null;
+    live_ok: number | null;
+    live_failed: number | null;
+    last_live: LiveAttempt | null;
     recap_posted: number | null;
     recap_skipped: number | null;
   };
 };
 
+export type LiveAttempt = {
+  op: string;
+  http_status: number;
+  code: number | null;
+  message: string | null;
+  at: string;
+};
+
 const EMPTY_CHANNEL_POSTS: HealthReport["channel_posts"] = {
   live_embeds_today: null,
+  live_ok: null,
+  live_failed: null,
+  last_live: null,
   recap_posted: null,
   recap_skipped: null,
 };
 
+function liveAttempt(row: {
+  last_op: string | null;
+  last_http_status: number | string | null;
+  last_discord_code: number | string | null;
+  last_discord_message: string | null;
+  last_at: unknown;
+}): LiveAttempt | null {
+  if (row.last_op !== "create" && row.last_op !== "edit" && row.last_op !== "fallback") return null;
+  const status = Number(row.last_http_status);
+  if (!Number.isInteger(status)) return null;
+  const at = importedAt(row.last_at);
+  if (!at) return null;
+  const codeNumber = row.last_discord_code == null ? null : Number(row.last_discord_code);
+  return {
+    op: row.last_op,
+    http_status: status,
+    code: codeNumber != null && Number.isInteger(codeNumber) ? codeNumber : null,
+    message: sanitizeDiscordMessage(row.last_discord_message),
+    at,
+  };
+}
+
 async function channelPostCounts(): Promise<HealthReport["channel_posts"]> {
   const today = laDateString(new Date());
-  const live = await sql().one<{ count: number | string }>(
-    `SELECT count(*)::int AS count FROM live_embeds WHERE day = $1::date AND message_id IS NOT NULL`,
+  const live = await sql().one<{ posted: number | string; ok: number | string; failed: number | string }>(
+    `SELECT
+       count(*) FILTER (WHERE message_id IS NOT NULL)::int AS posted,
+       COALESCE(sum(ok_count), 0)::int AS ok,
+       COALESCE(sum(fail_count), 0)::int AS failed
+     FROM live_embeds
+     WHERE day = $1::date`,
+    [today],
+  );
+  const last = await sql().one<{
+    last_op: string | null;
+    last_http_status: number | string | null;
+    last_discord_code: number | string | null;
+    last_discord_message: string | null;
+    last_at: unknown;
+  }>(
+    `SELECT last_op, last_http_status, last_discord_code, last_discord_message, last_at
+     FROM live_embeds
+     WHERE day = $1::date AND last_at IS NOT NULL
+     ORDER BY last_at DESC
+     LIMIT 1`,
     [today],
   );
   const recap = await sql().one<{ posted: number | string; skipped: number | string }>(
@@ -71,7 +127,10 @@ async function channelPostCounts(): Promise<HealthReport["channel_posts"]> {
      FROM summary_posts`,
   );
   return {
-    live_embeds_today: Number(live?.count ?? 0),
+    live_embeds_today: Number(live?.posted ?? 0),
+    live_ok: Number(live?.ok ?? 0),
+    live_failed: Number(live?.failed ?? 0),
+    last_live: last ? liveAttempt(last) : null,
     recap_posted: Number(recap?.posted ?? 0),
     recap_skipped: Number(recap?.skipped ?? 0),
   };

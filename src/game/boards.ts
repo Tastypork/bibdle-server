@@ -1,3 +1,4 @@
+import { playerLabel } from "../auth/names.ts";
 import { sql } from "../db.ts";
 import { boxEmoji, MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import { addDays, laDateString, pacificMonth, pacificWeek } from "../time.ts";
@@ -20,6 +21,7 @@ export type BoardRow = {
 };
 
 type Member = PublicPlayer & { player_id: string; joined_at: Date };
+type MemberRow = Member & { nickname: string | null; username: string | null; account_name: string };
 type StoredGame = {
   player_id: string;
   day: string;
@@ -55,13 +57,25 @@ function joinedDay(member: Member): string {
 }
 
 async function loadGuild(guildId: string) {
-  const members = await sql().all<Member>(
-    `SELECT m.player_id, m.joined_at, p.discord_user_id, p.display_name, p.avatar
+  const rows = await sql().all<MemberRow>(
+    `SELECT m.player_id, m.joined_at, m.nickname, p.discord_user_id, p.display_name AS account_name, p.username, p.avatar
      FROM memberships m
      JOIN players p ON p.id = m.player_id
      WHERE m.guild_id = $1 AND m.active = true`,
     [guildId],
   );
+  const members: Member[] = rows.map((row) => ({
+    player_id: row.player_id,
+    joined_at: row.joined_at,
+    discord_user_id: row.discord_user_id,
+    avatar: row.avatar,
+    display_name: playerLabel({
+      nickname: row.nickname,
+      globalName: row.account_name,
+      username: row.username,
+      inGuild: true,
+    }),
+  }));
   const games = await sql().all<StoredGame>(
     `SELECT g.player_id, g.day::text AS day, g.mode, g.status, g.box, g.points
      FROM games g
@@ -156,6 +170,69 @@ export async function leaderboard(guildId: string, period: Period, now = new Dat
     });
   }
   return { period, date_pt: today, rows: rankRows(ranked) };
+}
+
+/**
+ * The live board's players, in the order they joined this window. Unlike the
+ * guild scoreboard, someone with no finished game still gets a row of boxes.
+ */
+export async function windowBoard(guildId: string, playerIds: readonly string[], now = new Date()) {
+  const today = laDateString(now);
+  const puzzle = await sql().one<{ puzzle_number: number | null }>(
+    `SELECT puzzle_number FROM puzzles WHERE day = $1 AND puzzle_number IS NOT NULL LIMIT 1`,
+    [today],
+  );
+  const unique = [...new Set(playerIds)];
+  if (unique.length === 0) {
+    return { day: "today" as const, date_pt: today, puzzle_number: puzzle?.puzzle_number ?? null, rows: [] as BoardRow[] };
+  }
+  const people = await sql().all<MemberRow>(
+    `SELECT p.id AS player_id, COALESCE(m.joined_at, p.created_at) AS joined_at, m.nickname,
+            p.discord_user_id, p.display_name AS account_name, p.username, p.avatar
+     FROM players p
+     LEFT JOIN memberships m ON m.player_id = p.id AND m.guild_id = $1 AND m.active = true
+     WHERE p.id = ANY($2::uuid[])`,
+    [guildId, unique],
+  );
+  const byId = new Map(people.map((person) => [person.player_id, person]));
+  const games = await sql().all<StoredGame>(
+    `SELECT player_id, day::text AS day, mode, status, box, points
+     FROM games
+     WHERE guild_id = $1 AND player_id = ANY($2::uuid[]) AND status IN ('solved', 'missed')`,
+    [guildId, unique],
+  );
+  const open = await sql().all<OpenGame>(
+    `SELECT player_id, day::text AS day, mode
+     FROM games
+     WHERE guild_id = $1 AND player_id = ANY($2::uuid[]) AND status = 'open'`,
+    [guildId, unique],
+  );
+  const rows: BoardRow[] = [];
+  unique.forEach((playerId, index) => {
+    const member = byId.get(playerId);
+    if (!member) return;
+    const visible = gamesFor(
+      { ...member, display_name: member.account_name, joined_at: member.joined_at },
+      games.filter((game) => game.player_id === playerId),
+    );
+    const theirs = open.filter((game) => game.player_id === playerId);
+    rows.push({
+      rank: index + 1,
+      player: {
+        discord_user_id: member.discord_user_id,
+        display_name: playerLabel({
+          nickname: member.nickname,
+          globalName: member.account_name,
+          username: member.username,
+          inGuild: true,
+        }),
+        avatar: member.avatar,
+      },
+      streak: currentStreak(visible, today),
+      ...boxesOn(today, visible, theirs),
+    });
+  });
+  return { day: "today" as const, date_pt: today, puzzle_number: puzzle?.puzzle_number ?? null, rows };
 }
 
 export async function scoreboard(guildId: string, which: "today" | "yesterday", now = new Date()) {

@@ -6,10 +6,15 @@ import { noteLaunch, upsertPlayer } from "../src/auth/players.ts";
 import { sql } from "../src/db.ts";
 import { resetDiscordRateLimits } from "../src/discord/api.ts";
 import {
+  BOX_LABEL_ON_DARK,
+  BOX_LABEL_ON_LIGHT,
   CHANNEL_IMAGE_SCALE,
   CHANNEL_PALETTE,
+  boxLabelFill,
+  channelBoxMetrics,
   channelImageLayout,
   channelTitle,
+  contrastRatio,
   defaultAvatarIndex,
   isDiscordAvatarUrl,
   placeholderColor,
@@ -19,6 +24,8 @@ import {
   streakLabel,
   type ChannelPlayer,
 } from "../src/discord/channel-image.ts";
+import { MODE_BOX_LABEL, MODE_LABEL, MODE_ORDER } from "../src/modes.ts";
+import { dayShareText } from "../src/game/share-text.ts";
 import { playingLine, refreshLiveEmbed, resetLiveEmbedQueue, setLiveEmbedDebounce } from "../src/discord/live.ts";
 import { runScheduledCloseOut } from "../src/game/closeout.ts";
 import { addDays, laDateString, laHour, laMidnightUtc } from "../src/time.ts";
@@ -102,6 +109,48 @@ describe("channel image", () => {
     assert.equal(eight.rows, 2);
     assert.equal(eight.panels[7]?.avatar.cx, eight.panels[3]?.avatar.cx);
     assert.equal(one.panels[0]?.boxes.length, 5);
+    assert.deepEqual(
+      one.panels[0]?.labels.map((label) => label.text),
+      MODE_ORDER.map((mode) => MODE_BOX_LABEL[mode]),
+    );
+    assert.deepEqual(
+      MODE_ORDER.map((mode) => MODE_BOX_LABEL[mode]),
+      ["C", "Q", "E", "V", "S/S"],
+    );
+    assert.equal(MODE_LABEL.shakespeare, "Scripture or Shakespeare");
+    assert.equal(dayShareText({ puzzleNumber: 1, boxes: ["green", "gray", "gray", "gray", "gray"] }).includes("S/S"), false);
+    const metrics = channelBoxMetrics();
+    assert.ok(metrics.fontPx >= 12);
+    assert.ok(metrics.rendered >= 12 / 0.4);
+    assert.ok(metrics.fontPx <= metrics.rendered);
+    const grown = channelBoxMetrics(1);
+    assert.equal(grown.fontPx, 12);
+    assert.ok(grown.rendered >= 12 / 0.4);
+    assert.ok(0.75 * (grown.fontPx / 0.4) <= grown.rendered);
+    const panel = one.panels[0];
+    assert.ok(panel);
+    panel.labels.forEach((label, index) => {
+      const box = panel.boxes[index];
+      assert.ok(box);
+      assert.equal(label.x, box.x + box.w / 2);
+      assert.equal(label.y, box.y - metrics.gap);
+      assert.equal(label.size * CHANNEL_IMAGE_SCALE, metrics.fontPx);
+      assert.equal(label.weight, 700);
+      assert.equal(label.fill, boxLabelFill());
+      assert.ok(contrastRatio(label.fill, CHANNEL_PALETTE.background) >= 4.5);
+      assert.equal(new Set<string>([CHANNEL_PALETTE.green, CHANNEL_PALETTE.yellow, CHANNEL_PALETTE.orange, CHANNEL_PALETTE.red]).has(label.fill), false);
+    });
+    assert.equal(panel.boxes[1]!.x - panel.boxes[0]!.x, panel.boxes[0]!.w + 6);
+    assert.ok(Math.abs(panel.boxes[0]!.y - (panel.avatar.cy + panel.avatar.r + 12 + metrics.row)) < 0.01);
+    const wrapped = five.panels[4];
+    assert.deepEqual(
+      wrapped?.labels.map((label) => label.text),
+      ["C", "Q", "E", "V", "S/S"],
+    );
+    assert.equal(boxLabelFill("#ffffff", "#ffffff"), BOX_LABEL_ON_LIGHT);
+    assert.equal(boxLabelFill("#000000", "#000000"), BOX_LABEL_ON_DARK);
+    assert.ok(contrastRatio(BOX_LABEL_ON_LIGHT, "#ffffff") >= 4.5);
+    assert.ok(contrastRatio(BOX_LABEL_ON_DARK, "#000000") >= 4.5);
   });
 
   it("sizes the streak badge to its number and draws none without a streak", () => {
@@ -295,7 +344,12 @@ describe("channel image", () => {
       await finish(ada.player.id, today, "green", 6);
       await finish(bo.player.id, today, "yellow", 4);
       await finish(cy.player.id, today, "orange", 2);
-      await refreshLiveEmbed("111", "222", { now });
+      setLiveEmbedDebounce(20);
+      await Promise.all([
+        refreshLiveEmbed("111", "222", { now, playerId: ada.player.id }),
+        refreshLiveEmbed("111", "222", { now, playerId: bo.player.id }),
+        refreshLiveEmbed("111", "222", { now, playerId: cy.player.id }),
+      ]);
       assert.equal(posts(mock.hits, "222").length, 1);
       assert.equal(edits(mock.hits, "222").length, 1);
       const edited = payloadOf(edits(mock.hits, "222")[0]?.body ?? Buffer.alloc(0));
@@ -407,7 +461,7 @@ describe("channel image", () => {
       await noteLaunch("111", "222");
       const now = new Date();
       await finish(ada.player.id, laDateString(now), "green", 6);
-      await refreshLiveEmbed("111", "222", { now });
+      await refreshLiveEmbed("111", "222", { now, playerId: ada.player.id });
       assert.equal(posts(mock.hits, "222").length, 1);
       assert.equal(requested.some((url) => url.includes("127.0.0.1")), false);
       assert.equal(requested.some((url) => url.includes("/embed/avatars/")), true);

@@ -9,6 +9,15 @@ export const MODE_LABEL: Record<Mode, string> = {
   shakespeare: "Scripture or Shakespeare",
 };
 
+/** Short labels above the five result boxes. S/S is only this label. */
+export const MODE_BOX_LABEL: Record<Mode, string> = {
+  classic: "C",
+  quote: "Q",
+  emoji: "E",
+  verse: "V",
+  shakespeare: "S/S",
+};
+
 export const MODE_ORDER: Mode[] = [...MODES];
 
 export type PublicMode = "classic" | "quote" | "emoji" | "verse" | "scripture-or-shakespeare";

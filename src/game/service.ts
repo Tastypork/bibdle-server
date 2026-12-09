@@ -156,7 +156,7 @@ function sameGuess(mode: Mode, stored: string, incoming: string): boolean {
 
 export type SubmittedGuess = {
   view: GameView;
-  /** True on the guess that opens a game, and on the guess that finishes it. */
+  /** True when this request stored a new guess. Replays of the same guess do not refresh. */
   refreshLive: boolean;
 };
 
@@ -235,7 +235,6 @@ async function submitOnce(input: GuessInput): Promise<SubmittedGuess> {
       JSON.stringify(applied.entry.feedback),
     ]);
     const next = [...entries, applied.entry];
-    const firstStart = entries.length === 0;
     if (applied.finished) {
       const outcome = scoreGame(input.mode, next, false);
       await db.all(
@@ -244,8 +243,20 @@ async function submitOnce(input: GuessInput): Promise<SubmittedGuess> {
       );
       game = { ...game, status: outcome.status, box: outcome.box };
     }
-    return submitted(db, game, next, today, input, firstStart || applied.finished);
+    return submitted(db, game, next, today, input, true);
   });
+}
+
+/** True when every daily mode for this server is already solved or missed. */
+export async function dayIsComplete(playerId: string, guildId: string, now = new Date()): Promise<boolean> {
+  const today = laDateString(now);
+  const rows = await sql().all<{ mode: Mode }>(
+    `SELECT mode FROM games
+     WHERE player_id = $1 AND guild_id = $2 AND day = $3 AND status IN ('solved', 'missed')`,
+    [playerId, guildId, today],
+  );
+  const done = new Set(rows.map((row) => row.mode));
+  return MODE_ORDER.every((mode) => done.has(mode));
 }
 
 export async function submitGuess(input: GuessInput): Promise<SubmittedGuess> {

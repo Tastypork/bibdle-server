@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Resvg, initWasm } from "@resvg/resvg-wasm";
+import { MODE_BOX_LABEL, MODE_ORDER } from "../modes.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -13,8 +14,21 @@ const TITLE_SIZE = 16;
 const TITLE_GAP = 16;
 const AVATAR = 80;
 const AVATAR_GAP = 12;
-const BOX = 28;
+const BOX_BASE = 28;
 const BOX_GAP = 6;
+/** Font size is this fraction of the rendered box side, and never under BOX_LABEL_MIN_PX. */
+const BOX_LABEL_FONT_RATIO = 0.4;
+const BOX_LABEL_MIN_PX = 12;
+/** Gap from the bottom of the label to the top of the box, as a fraction of the rendered box. */
+const BOX_LABEL_GAP_RATIO = 0.15;
+/** Label row height between the avatar and the boxes: font ratio plus gap ratio. */
+const BOX_LABEL_ROW_RATIO = 0.55;
+/** S/S is about this fraction of the box wide at the design font size. */
+const BOX_LABEL_WIDE_RATIO = 0.75;
+const BOX_LABEL_WEIGHT = 700;
+export const BOX_LABEL_ON_LIGHT = "#5A5A5A";
+export const BOX_LABEL_ON_DARK = "#D8D8D8";
+const BOX_LABEL_CONTRAST = 4.5;
 const PANEL_GAP_X = 20;
 const PANEL_GAP_Y = 18;
 const COLUMNS = 4;
@@ -34,6 +48,8 @@ export const CHANNEL_IMAGE_FILENAME = "bibdle.png";
 export const CHANNEL_PALETTE = {
   background: "#1a1428",
   title: "#b7ad9a",
+  /** Muted panel text. Box labels use it when it clears 4.5:1 on the background. */
+  secondaryText: "#b7ad9a",
   ring: "#e7d7a8",
   badge: "#1a1428",
   badgeText: "#f4ead2",
@@ -86,12 +102,75 @@ export type ChannelImageBadge = {
   text: { x: number; y: number; value: string };
 };
 
+export type ChannelImageLabel = {
+  text: string;
+  /** Center of the label, above the box. */
+  x: number;
+  /** Baseline. The gap from here to the box top is 0.15 × the box. */
+  y: number;
+  size: number;
+  weight: number;
+  fill: string;
+};
+
 export type ChannelImagePanel = {
   avatar: { cx: number; cy: number; r: number };
   /** Null when the player has no streak to show. */
   badge: ChannelImageBadge | null;
+  labels: ChannelImageLabel[];
   boxes: ChannelImageBox[];
 };
+
+export type ChannelBoxMetrics = {
+  /** Logical box side. The rendered side is this times the scale. */
+  box: number;
+  rendered: number;
+  fontPx: number;
+  font: number;
+  gap: number;
+  row: number;
+  weight: number;
+};
+
+/** WCAG contrast ratio of two #rrggbb colors. */
+export function contrastRatio(foreground: string, background: string): number {
+  const lighter = Math.max(relativeLuminance(foreground), relativeLuminance(background));
+  const darker = Math.min(relativeLuminance(foreground), relativeLuminance(background));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/**
+ * One neutral label color. The secondary text wins when it clears 4.5:1.
+ * Otherwise a dark panel gets a light gray and a light panel gets a dark gray.
+ */
+export function boxLabelFill(background: string = CHANNEL_PALETTE.background, secondary: string = CHANNEL_PALETTE.secondaryText): string {
+  if (contrastRatio(secondary, background) >= BOX_LABEL_CONTRAST) return secondary;
+  return relativeLuminance(background) >= 0.4 ? BOX_LABEL_ON_LIGHT : BOX_LABEL_ON_DARK;
+}
+
+/**
+ * Box size in logical pixels. If a 12px label would be wider than the box,
+ * the box grows instead of the label shrinking. S/S stays the same font size.
+ */
+export function channelBoxMetrics(scale = CHANNEL_IMAGE_SCALE): ChannelBoxMetrics {
+  const minRendered = Math.max(BOX_LABEL_MIN_PX / BOX_LABEL_FONT_RATIO, (BOX_LABEL_WIDE_RATIO * BOX_LABEL_MIN_PX) / BOX_LABEL_FONT_RATIO);
+  const rendered = Math.max(BOX_BASE * scale, minRendered);
+  const box = rendered / scale;
+  const fontPx = Math.max(BOX_LABEL_MIN_PX, BOX_LABEL_FONT_RATIO * rendered);
+  return {
+    box,
+    rendered,
+    fontPx,
+    font: fontPx / scale,
+    gap: BOX_LABEL_GAP_RATIO * box,
+    row: BOX_LABEL_ROW_RATIO * box,
+    weight: BOX_LABEL_WEIGHT,
+  };
+}
+
+const BOX_METRICS = channelBoxMetrics();
+const BOX = BOX_METRICS.box;
+const LABEL_FILL = boxLabelFill();
 
 export type ChannelImageLayout = {
   width: number;
@@ -189,17 +268,18 @@ export function channelImageLayout(
   const count = Math.max(0, panelCount);
   const boxRow = 5 * BOX + 4 * BOX_GAP;
   const panelW = Math.max(AVATAR, boxRow);
-  const panelH = AVATAR + AVATAR_GAP + BOX;
+  const labelRow = BOX_METRICS.row;
+  const panelH = AVATAR + AVATAR_GAP + labelRow + BOX;
   const columns = count === 0 ? 0 : Math.min(COLUMNS, count);
   const rows = count === 0 ? 0 : Math.ceil(count / COLUMNS);
   const gridW = columns === 0 ? 0 : columns * panelW + (columns - 1) * PANEL_GAP_X;
   const inner = Math.max(gridW, minInnerWidth, count === 0 ? TITLE_ONLY_INNER : 0);
-  const width = PAD_X * 2 + inner;
+  const width = Math.round(PAD_X * 2 + inner);
   const titleBaseline = PAD_Y + Math.round(TITLE_SIZE * 0.82);
   const panelsTop = titleBaseline + (count === 0 ? 0 : TITLE_GAP);
   const panelsH = rows === 0 ? 0 : rows * panelH + (rows - 1) * PANEL_GAP_Y;
   const bottomPad = count === 0 ? PAD_Y + 10 : PAD_Y;
-  const height = panelsTop + panelsH + bottomPad;
+  const height = Math.round(panelsTop + panelsH + bottomPad);
   const gridX = PAD_X + (inner - gridW) / 2;
   const panels: ChannelImagePanel[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -208,10 +288,12 @@ export function channelImageLayout(
     const x = gridX + column * (panelW + PANEL_GAP_X);
     const y = panelsTop + row * (panelH + PANEL_GAP_Y);
     const boxesX = x + (panelW - boxRow) / 2;
-    const boxesY = y + AVATAR + AVATAR_GAP;
+    const boxesY = y + AVATAR + AVATAR_GAP + labelRow;
     const boxes: ChannelImageBox[] = [];
+    const labels: ChannelImageLabel[] = [];
     for (let box = 0; box < 5; box += 1) {
       const boxX = boxesX + box * (BOX + BOX_GAP);
+      const mode = MODE_ORDER[box];
       boxes.push({
         x: boxX,
         y: boxesY,
@@ -221,9 +303,17 @@ export function channelImageLayout(
         fillY: boxesY + BOX * 0.5,
         marker: { cx: boxX + BOX * 0.8, cy: boxesY + BOX * 0.2 },
       });
+      labels.push({
+        text: mode ? MODE_BOX_LABEL[mode] : "",
+        x: boxX + BOX / 2,
+        y: boxesY - BOX_METRICS.gap,
+        size: BOX_METRICS.font,
+        weight: BOX_METRICS.weight,
+        fill: LABEL_FILL,
+      });
     }
     const avatar = { cx: x + panelW / 2, cy: y + AVATAR / 2, r: AVATAR / 2 };
-    panels.push({ avatar, badge: badgeFor(avatar, streaks[index] ?? 0), boxes });
+    panels.push({ avatar, badge: badgeFor(avatar, streaks[index] ?? 0), labels, boxes });
   }
   return {
     width,
@@ -390,6 +480,7 @@ function cardSvg(
       `<circle cx="${num(cx)}" cy="${num(cy)}" r="${num(r)}" fill="none" stroke="${CHANNEL_PALETTE.ring}" stroke-width="3"/>`,
     );
     if (panel.badge) body.push(badgeSvg(panel.badge));
+    for (const label of panel.labels) body.push(labelSvg(label));
     panel.boxes.forEach((box, boxIndex) => {
       const color = boxColor(player?.boxes[boxIndex] ?? "gray");
       const inProgress = color === "gray" && player?.inProgress[boxIndex] === true;
@@ -401,6 +492,10 @@ function cardSvg(
     });
   });
   return `<?xml version="1.0" encoding="UTF-8"?><svg width="${num(layout.width)}" height="${num(layout.height)}" viewBox="0 0 ${num(layout.width)} ${num(layout.height)}" xmlns="http://www.w3.org/2000/svg">${clips.length ? `<defs>${clips.join("")}</defs>` : ""}${body.join("")}</svg>`;
+}
+
+function labelSvg(label: ChannelImageLabel): string {
+  return `<text x="${num(label.x)}" y="${num(label.y)}" text-anchor="middle" font-family="Inter" font-weight="${label.weight}" font-size="${num(label.size)}" fill="${label.fill}">${escapeXml(label.text)}</text>`;
 }
 
 function badgeSvg(badge: ChannelImageBadge): string {
@@ -513,6 +608,14 @@ function walkUp(start: string, relative: string): string[] {
     dir = parent;
   }
   return paths;
+}
+
+function relativeLuminance(hex: string): number {
+  const [red, green, blue] = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)].map((part) => {
+    const channel = Number.parseInt(part, 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (red ?? 0) + 0.7152 * (green ?? 0) + 0.0722 * (blue ?? 0);
 }
 
 function readFirst(paths: string[]): Buffer {

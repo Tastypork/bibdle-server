@@ -1,4 +1,4 @@
-import { noteLaunch, type PlayerRow } from "../auth/players.ts";
+import { guildPlayerName, noteLaunch, type PlayerRow } from "../auth/players.ts";
 import { ApiError } from "../errors.ts";
 import { sql } from "../db.ts";
 import { DiscordApi, DiscordHttpError, logDiscordFailure } from "../discord/api.ts";
@@ -31,7 +31,7 @@ export async function shareCard(
   await noteLaunch(guildId, channelId);
   const text = await shareTextFor(player.id, guildId, game, now);
   const discord = new DiscordApi();
-  const credit = `Shared by ${player.display_name} (<@${player.discord_user_id}>)`;
+  const credit = `Shared by ${await guildPlayerName(player.id, guildId)} (<@${player.discord_user_id}>)`;
   const message = await discord.uploadMessage(channelId, `${credit}\n${text}`, bytes, "bibdle.png");
   if (!message.ok) {
     logDiscordFailure("share", message);
