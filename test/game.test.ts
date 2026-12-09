@@ -48,7 +48,7 @@ describe("daily game", () => {
     assert.equal((first.json?.prompt as { trivia?: string }).trivia, ANSWER_TRIVIA);
     assert.equal(first.text.includes(ANSWER_NAME), false);
     assert.equal(first.text.includes("Fixture"), false);
-    assert.deepEqual(first.json?.hints_unlocked, [{ id: "letters", value: "Z____ _______" }]);
+    assert.deepEqual(first.json?.hints_unlocked, []);
 
     const again = await api("POST", "/api/game/classic/guess", {
       token,
@@ -78,7 +78,7 @@ describe("daily game", () => {
       assert.equal(response.status, 200, response.text);
     }
     const hinted = await api("GET", "/api/game/classic", { token, guild: "111" });
-    assert.deepEqual(hinted.json?.hints_unlocked, [{ id: "letters", value: "Zed__ _______" }]);
+    assert.deepEqual(hinted.json?.hints_unlocked, [{ id: "letters", value: "Z" }]);
     assert.equal(hinted.text.includes(ANSWER_NAME), false);
     assert.equal(hinted.text.includes("Fixture"), false);
     const quo = (hinted.json?.entries as Array<{ guess: string; feedback: { traits: Record<string, { not_stated?: boolean }> } }>).find(
@@ -286,7 +286,7 @@ describe("practice classic lines", () => {
     const seedGuess = await api("POST", "/api/practice/classic/guess", {
       body: { practice_id: seed.json?.practice_id, entries: [], guess: "quo-1" },
     });
-    assert.deepEqual(seedGuess.json?.hints_unlocked, [{ id: "letters", value: "S_____ _______" }]);
+    assert.deepEqual(seedGuess.json?.hints_unlocked, []);
     assert.equal(seedGuess.text.includes("Seedra Fixture"), false);
     assert.equal(seedGuess.json?.reveal, undefined);
     const plain = await only(`classic-${yesterday}`);
@@ -294,7 +294,7 @@ describe("practice classic lines", () => {
     const plainGuess = await api("POST", "/api/practice/classic/guess", {
       body: { practice_id: plain.json?.practice_id, entries: [], guess: "quo-1" },
     });
-    assert.deepEqual(plainGuess.json?.hints_unlocked, [{ id: "letters", value: "T__ _______" }]);
+    assert.deepEqual(plainGuess.json?.hints_unlocked, []);
     assert.equal(plainGuess.text.includes("Tam Fixture"), false);
   });
 });
