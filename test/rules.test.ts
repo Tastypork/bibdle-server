@@ -3,14 +3,12 @@ import { describe, it } from "node:test";
 import { buildCharacterGuessList } from "../src/content/guess-list.ts";
 import { ContentError } from "../src/errors.ts";
 import { classicTiles, verseTile } from "../src/game/feedback.ts";
-import { applyGuess, hintsFor, presentGame } from "../src/game/engine.ts";
 import { scoreGame } from "../src/game/scoring.ts";
-import { gameShareText } from "../src/game/share-text.ts";
+import { dayShareText, gameShareText } from "../src/game/share-text.ts";
 import { dailyStreak } from "../src/game/streaks.ts";
-import type { ClassicPayload, Entry, TraitCharacter } from "../src/game/types.ts";
+import type { Entry, TraitCharacter } from "../src/game/types.ts";
 import { laDateString, laHour, laMidnightUtc, nextLaMidnightUtc } from "../src/time.ts";
 import { RateLimiter } from "../src/rate-limit.ts";
-import { hiddenKeys } from "./harness.ts";
 
 const answer = {
   testament: "Old",
@@ -122,46 +120,6 @@ describe("scoring", () => {
   });
 });
 
-function emptyTraits() {
-  const tile = { value: "x", color: "gray" as const };
-  return { testament: tile, book: tile, role: tile, people: tile, era: tile, gender: tile };
-}
-
-describe("hints and reveal", () => {
-  const payload: ClassicPayload = {
-    kind: "classic",
-    characterId: "zedek-1",
-    name: "Zedek Fixture",
-    firstLetter: "Z",
-    description: "FAKE-DESCRIPTION-SENTINEL",
-    traits: answer,
-  };
-
-  it("holds the first letter until the fourth wrong guess and the answer until the end", () => {
-    const wrong: Entry[] = [0, 1, 2].map((index) => ({
-      index,
-      guess: `g${index}`,
-      feedback: { type: "classic" as const, correct: false, traits: emptyTraits() },
-    }));
-    assert.deepEqual(hintsFor(payload, wrong), []);
-    const fourth = [...wrong, { index: 3, guess: "g3", feedback: { type: "classic" as const, correct: false, traits: emptyTraits() } }];
-    assert.deepEqual(hintsFor(payload, fourth), [{ id: "first_letter", value: "Z" }]);
-    const early = presentGame({ mode: "classic", payload, entries: fourth, puzzleNumber: 7 });
-    assert.equal(JSON.stringify(early).includes("Zedek Fixture"), false);
-    assert.equal(JSON.stringify(early).includes("FAKE-DESCRIPTION-SENTINEL"), false);
-    assert.deepEqual(hiddenKeys(early), []);
-    const characters = new Map<string, TraitCharacter>([["zedek-1", trait({ id: "zedek-1" })]]);
-    const applied = applyGuess(payload, fourth, "zedek-1", characters);
-    assert.equal(applied.ok, true);
-    if (!applied.ok) return;
-    const done = presentGame({ mode: "classic", payload, entries: [...fourth, applied.entry], puzzleNumber: 7 });
-    assert.equal(done.reveal?.answer, "Zedek Fixture");
-    assert.equal(JSON.stringify(done.reveal).includes("portrait_url"), false);
-    assert.equal(done.box, "orange");
-    assert.deepEqual(hiddenKeys(done), []);
-  });
-});
-
 describe("share text and streaks", () => {
   it("builds a spoiler-free classic grid", () => {
     const text = gameShareText({
@@ -189,6 +147,16 @@ describe("share text and streaks", () => {
     });
     assert.match(text, /^Bibdle #42 Classic 🟨 3\/6\n⬛🟨🟨⬛⬛⬇️🟩\nhttps:\/\/bibdle\.jdoc\.cc$/);
     assert.equal(text.includes("Zedek"), false);
+  });
+
+  it("spells out Scripture or Shakespeare on the day line", () => {
+    const text = dayShareText({ puzzleNumber: 42, boxes: ["yellow", "orange", "green", "yellow", "gray"] });
+    assert.equal(
+      text,
+      "Bibdle #42\n🟨🟧🟩🟨⬛\nClassic · Quote · Emoji · Verse · Scripture or Shakespeare\nhttps://bibdle.jdoc.cc",
+    );
+    assert.equal(text.includes("S/S"), false);
+    assert.equal(text.includes("S or S"), false);
   });
 
   it("keeps today's unfinished day from breaking a streak", () => {

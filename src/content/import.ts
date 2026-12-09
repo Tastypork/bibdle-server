@@ -3,7 +3,9 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { chunks, sql, tx, withImportLock, type Sql } from "../db.ts";
 import { env } from "../env.ts";
-import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, decryptGameParts, decryptParts, mergeContentParts, modeFilesFromParts, type ContentParts } from "./layout.ts";
+import { ContentError } from "../errors.ts";
+import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, decryptGameParts, decryptGzipped, decryptParts, mergeContentParts, modeFilesFromParts, type ContentParts } from "./layout.ts";
+import { applyTriviaBundle, assignDisplayName, TRIVIA_CIPHERTEXT } from "./trivia.ts";
 import type { ImportedCharacter, ImportedPuzzle, ModeFile, ValidatedContent } from "./validate.ts";
 import { validateContent } from "./validate.ts";
 import { ensurePortraitBlobs } from "../portraits.ts";
@@ -227,7 +229,31 @@ export async function importDirectory(dir: string, options?: { hash?: string }):
       parts.push(await decryptGameParts(await readCiphertext(batch, GAME_CIPHERTEXT), identity));
     }
   }
-  return importPlaintext(modeFilesFromParts(mergeContentParts(parts)), { hash: options?.hash });
+  const merged = mergeContentParts(parts);
+  const triviaProblems = await attachTrivia(dir, merged, identity);
+  if (triviaProblems.length > 0) throw new ContentError(triviaProblems);
+  return importPlaintext(modeFilesFromParts(merged), { hash: options?.hash });
+}
+
+async function attachTrivia(dir: string, parts: ContentParts, identity: string): Promise<string[]> {
+  const file = path.join(dir, TRIVIA_CIPHERTEXT);
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(file);
+  } catch {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    const plain = await decryptGzipped(new Uint8Array(bytes), identity);
+    parsed = JSON.parse(Buffer.from(plain).toString("utf8"));
+  } catch {
+    return ["trivia ciphertext could not be read"];
+  }
+  const applied = applyTriviaBundle(parts.classic, parsed);
+  assignDisplayName(parts.classic, "character_id", applied.displayNames);
+  assignDisplayName(parts.quote, "speaker_id", applied.displayNames);
+  return applied.problems;
 }
 
 let memoryHash: string | undefined;

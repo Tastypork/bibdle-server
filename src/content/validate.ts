@@ -2,8 +2,11 @@ import { bookFromRef, bookNames, findBook } from "./books.ts";
 import { ContentError } from "../errors.ts";
 import { buildCharacterGuessList, type GuessSource } from "./guess-list.ts";
 import { MODES, parseMode, type Mode } from "../modes.ts";
+import { characterDisplayName } from "../game/names.ts";
 import { canonicalEra, canonicalRole } from "../game/traits.ts";
 import type { PuzzlePayload } from "../game/types.ts";
+import { quoteSpeakerSharesBook } from "./quote-pool.ts";
+import { mentionsAnswerName } from "./trivia.ts";
 
 export type ModeFile = {
   mode?: string;
@@ -608,6 +611,8 @@ function readClassic(
   if (name && firstLetter.toUpperCase() !== name.trim().charAt(0).toUpperCase()) {
     problems.push(`${id} first_letter does not match the name`);
   }
+  const shown = displayNameOf(characterId, name, raw);
+  const trivia = triviaLine(id, raw.trivia, [name, shown, ...(character?.aliases ?? [])], problems);
   if (!character || !traits || !era || !testament || !gender || !firstBook || canonicalRoles.some((role) => !role)) {
     return undefined;
   }
@@ -629,8 +634,10 @@ function readClassic(
       kind: "classic",
       characterId,
       name,
+      displayName: shown,
       firstLetter: name.trim().charAt(0),
       description: typeof raw.description === "string" ? raw.description : "",
+      ...(trivia ? { trivia } : {}),
       reference: typeof traits.first_ref === "string" ? traits.first_ref : "",
       traits: {
         testament,
@@ -682,6 +689,10 @@ function readQuote(
   if (speakerName && firstLetter.toUpperCase() !== speakerName.trim().charAt(0).toUpperCase()) {
     problems.push(`${id} first_letter does not match the speaker`);
   }
+  const shown = displayNameOf(speakerId, speakerName, raw);
+  if (book && (quoteSpeakerSharesBook(speakerName, book.name) || quoteSpeakerSharesBook(shown, book.name))) {
+    problems.push(`${id} quote speaker shares the book name`);
+  }
   if (!character || !book || typeof raw.chapter !== "number" || !text) return undefined;
   return {
     id,
@@ -698,6 +709,7 @@ function readQuote(
       firstLetter: speakerName.trim().charAt(0),
       speakerId,
       speakerName,
+      displayName: shown,
       ref,
     },
   };
@@ -859,6 +871,26 @@ function readShakespeare(
     lockedAt: null,
     payload: { kind: "shakespeare", rounds },
   };
+}
+
+function displayNameOf(id: string, censusName: string, raw: Record<string, unknown>): string {
+  if (typeof raw.display_name === "string" && raw.display_name.trim()) return raw.display_name.trim();
+  return characterDisplayName(id, censusName);
+}
+
+function triviaLine(id: string, value: unknown, names: string[], problems: string[]): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") {
+    problems.push(`${id} trivia must be a string`);
+    return undefined;
+  }
+  const line = value.trim();
+  if (!line) return undefined;
+  if (names.some((name) => mentionsAnswerName(line, name))) {
+    problems.push(`${id} trivia names the answer`);
+    return undefined;
+  }
+  return line;
 }
 
 function warnProminence(puzzles: ImportedPuzzle[], today: string, warnings: string[]) {

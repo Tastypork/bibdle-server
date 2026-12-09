@@ -1,14 +1,18 @@
 import { bookById } from "../content/books.ts";
 import { maxGuesses, publicMode, type Mode } from "../modes.ts";
 import { classicTiles, verseTile } from "./feedback.ts";
+import { firstLetterOf, letterMask } from "./letters.ts";
+import { characterDisplayName } from "./names.ts";
 import { resultLabel, scoreGame } from "./scoring.ts";
 import type {
+  ClassicPayload,
   Entry,
   Feedback,
   GameView,
   Hint,
   Prompt,
   PuzzlePayload,
+  QuotePayload,
   Reveal,
   TraitCharacter,
   TraitFeedback,
@@ -128,16 +132,34 @@ function testamentLabel(value: string): string {
   return value.toLowerCase().startsWith("new") ? "New Testament" : "Old Testament";
 }
 
+function wrongAt(entries: Entry[], index: number): boolean {
+  return entries[index]?.feedback.correct === false;
+}
+
+function classicShown(payload: ClassicPayload): string {
+  return payload.displayName?.trim() || characterDisplayName(payload.characterId, payload.name);
+}
+
+function quoteShown(payload: QuotePayload): string {
+  return payload.displayName?.trim() || characterDisplayName(payload.speakerId, payload.speakerName);
+}
+
 export function hintsFor(payload: PuzzlePayload, entries: Entry[]): Hint[] {
   const wrong = wrongCount(entries);
   if (payload.kind === "classic") {
-    return wrong >= 4 ? [{ id: "first_letter", value: payload.firstLetter }] : [];
+    const count = [0, 2, 3].filter((index) => wrongAt(entries, index)).length;
+    if (count === 0) return [];
+    return [{ id: "letters", value: letterMask(classicShown(payload), count) }];
   }
   if (payload.kind === "quote") {
+    // Book still unlocks before the last guess, so the v0.9.22 pool rule stays.
     const hints: Hint[] = [];
-    if (wrong >= 1) hints.push({ id: "book", value: payload.book });
-    if (wrong >= 2) hints.push({ id: "chapter", value: String(payload.chapter) });
-    if (wrong >= 3) hints.push({ id: "first_letter", value: payload.firstLetter });
+    if (wrongAt(entries, 0)) {
+      const letter = firstLetterOf(quoteShown(payload));
+      if (letter) hints.push({ id: "first_letter", value: letter });
+    }
+    if (wrongAt(entries, 2)) hints.push({ id: "book", value: payload.book });
+    if (wrongAt(entries, 3)) hints.push({ id: "chapter", value: String(payload.chapter) });
     return hints;
   }
   if (payload.kind === "emoji") {
@@ -154,7 +176,10 @@ export function hintsFor(payload: PuzzlePayload, entries: Entry[]): Hint[] {
 }
 
 export function promptFor(payload: PuzzlePayload, entries: Entry[], finished: boolean): Prompt {
-  if (payload.kind === "classic") return { type: "none" };
+  if (payload.kind === "classic") {
+    const trivia = payload.trivia?.trim();
+    return { type: "classic", text: "Name the character", ...(trivia ? { trivia } : {}) };
+  }
   if (payload.kind === "quote" || payload.kind === "verse") return { type: "text", text: payload.text };
   if (payload.kind === "emoji") {
     const shown = finished ? payload.emoji.length : Math.min(payload.emoji.length, 1 + wrongCount(entries));
@@ -169,14 +194,14 @@ export function revealFor(payload: PuzzlePayload, entries: Entry[], finished: bo
   if (!finished) return undefined;
   if (payload.kind === "classic") {
     return {
-      answer: payload.name,
+      answer: classicShown(payload),
       ...(payload.reference ? { reference: payload.reference } : {}),
       description: payload.description,
       character_id: payload.characterId,
     };
   }
   if (payload.kind === "quote") {
-    return { answer: payload.speakerName, reference: payload.ref, character_id: payload.speakerId };
+    return { answer: quoteShown(payload), reference: payload.ref, character_id: payload.speakerId };
   }
   if (payload.kind === "emoji") {
     return {

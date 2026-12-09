@@ -13,6 +13,9 @@ Each other file is gzip-compressed JSON or text, then age-encrypted to that reci
 - `census.json.gz.age`
 - `kjv.json.gz.age`
 - `pg100.txt.gz.age`
+- `trivia.classic.json.gz.age`
+
+`trivia.classic.json.gz.age` is gzip, then age, like the puzzle files. Import reads it in memory and keeps only the one recorded Classic line on each puzzle. The line list, refs, and puzzle-to-line choices are not stored and are not sent to the client. A puzzle with no recorded line omits `prompt.trivia`.
 
 The importer decrypts with `BIBDLE_PUZZLE_KEY` and gunzips in memory. It does not write puzzle plaintext into the repository. If that variable is unset, import logs a line and skips so the deploy still succeeds. `GET /api/health` then reports the variable unset.
 
