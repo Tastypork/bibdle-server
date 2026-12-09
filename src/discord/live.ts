@@ -1,9 +1,10 @@
 import { sql } from "../db.ts";
 import { env } from "../env.ts";
-import { scoreboard, type BoardRow } from "../game/boards.ts";
+import { windowBoard, type BoardRow } from "../game/boards.ts";
 import { MODE_ORDER, type Mode } from "../modes.ts";
 import { laDateString } from "../time.ts";
-import { DiscordApi, logDiscordFailure } from "./api.ts";
+import { DiscordApi, logDiscordFailure, type BotMessageResult } from "./api.ts";
+import { sanitizeDiscordMessage } from "./error-detail.ts";
 import {
   CHANNEL_IMAGE_FILENAME,
   channelTitle,
@@ -15,7 +16,11 @@ import {
 export type LiveEmbedOptions = {
   now?: Date;
   interactionToken?: string;
+  /** Player whose activity is being published. Omitted when nothing new arrived. */
+  playerId?: string;
 };
+
+type Arrival = { playerId: string };
 
 type Job = {
   timer: ReturnType<typeof setTimeout> | null;
@@ -23,11 +28,39 @@ type Job = {
   again: boolean;
   now: Date;
   interactionToken?: string;
+  arrivals: Arrival[];
   waiters: Array<() => void>;
 };
 
 const jobs = new Map<string, Job>();
+/** Players waiting to be drawn on the next send, even if their debounce job already ended. */
+const pendingArrivals = new Map<string, string[]>();
 let debounceMs = 50;
+
+function arrivalKey(guildId: string, channelId: string, day: string): string {
+  return `${guildId}\0${channelId}\0${day}`;
+}
+
+function noteArrival(guildId: string, channelId: string, day: string, playerId: string): void {
+  const key = arrivalKey(guildId, channelId, day);
+  const list = pendingArrivals.get(key) ?? [];
+  if (!list.includes(playerId)) list.push(playerId);
+  pendingArrivals.set(key, list);
+}
+
+function peekArrivals(key: Key): string[] {
+  return pendingArrivals.get(arrivalKey(key.guildId, key.channelId, key.day)) ?? [];
+}
+
+function dropArrivals(key: Key, playerIds: readonly string[]): void {
+  const mapKey = arrivalKey(key.guildId, key.channelId, key.day);
+  const list = pendingArrivals.get(mapKey);
+  if (!list) return;
+  const drop = new Set(playerIds);
+  const next = list.filter((playerId) => !drop.has(playerId));
+  if (next.length === 0) pendingArrivals.delete(mapKey);
+  else pendingArrivals.set(mapKey, next);
+}
 
 export function setLiveEmbedDebounce(ms: number): void {
   debounceMs = Math.max(0, ms);
@@ -38,6 +71,7 @@ export function resetLiveEmbedQueue(): void {
     if (job.timer) clearTimeout(job.timer);
   }
   jobs.clear();
+  pendingArrivals.clear();
 }
 
 /** Discord channel types 1 (DM) and 3 (group DM). */
@@ -117,11 +151,15 @@ export function refreshLiveEmbed(guildId: string, channelId: string, options: Li
   const key = `${guildId}\0${channelId}\0${day}`;
   let job = jobs.get(key);
   if (!job) {
-    job = { timer: null, running: false, again: false, now, interactionToken: options.interactionToken, waiters: [] };
+    job = { timer: null, running: false, again: false, now, interactionToken: options.interactionToken, arrivals: [], waiters: [] };
     jobs.set(key, job);
   }
   job.now = now;
   if (options.interactionToken) job.interactionToken = options.interactionToken;
+  if (options.playerId && !job.arrivals.some((arrival) => arrival.playerId === options.playerId)) {
+    job.arrivals.push({ playerId: options.playerId });
+    noteArrival(guildId, channelId, day, options.playerId);
+  }
   const current = job;
   return new Promise((resolve) => {
     current.waiters.push(resolve);
@@ -146,7 +184,14 @@ async function run(key: string, guildId: string, channelId: string): Promise<voi
     const now = job.now;
     const token = job.interactionToken;
     try {
-      await publishLiveEmbed(guildId, channelId, now, token);
+      await publishLiveEmbed(
+        guildId,
+        channelId,
+        now,
+        token,
+        () => jobs.get(key)?.now ?? now,
+        () => jobs.get(key)?.arrivals.map((arrival) => arrival.playerId) ?? [],
+      );
     } catch (error) {
       console.error(error instanceof Error ? error.name : "embed");
     }
@@ -165,6 +210,20 @@ async function run(key: string, guildId: string, channelId: string): Promise<voi
 
 /** Longer than one render and send. A holder that dies lets go after this long. */
 const LEASE_SECONDS = 45;
+/**
+ * A play this long after the current board was posted starts a new message.
+ * Edits do not restart the clock. Elapsed is checked when the update is sent.
+ */
+export const BOARD_REPOST_AFTER_MINUTES = 10;
+const REPOST_AFTER_MS = BOARD_REPOST_AFTER_MINUTES * 60_000;
+
+/** True when the current board is missing a post time or is at least 10 minutes old. */
+export function boardIsDue(createdAt: Date | string | null | undefined, now: Date): boolean {
+  if (createdAt == null) return true;
+  const at = createdAt instanceof Date ? createdAt.getTime() : Date.parse(String(createdAt));
+  if (!Number.isFinite(at)) return true;
+  return now.getTime() - at >= REPOST_AFTER_MS;
+}
 /** A holder stops after this many passes so one instance cannot publish forever. */
 const MAX_PASSES = 6;
 
@@ -210,17 +269,15 @@ async function acquireLease(key: Key): Promise<string | null> {
 }
 
 /** Extend the lease. Returns nothing when another instance has taken it over. */
-async function renewLease(
-  key: Key,
-  token: string,
-  clearDirty: boolean,
-): Promise<{ token: string; message_id: string | null } | undefined> {
-  return sql().one<{ token: string; message_id: string | null }>(
+type Held = { token: string; message_id: string | null; created_at: Date | string | null };
+
+async function renewLease(key: Key, token: string, clearDirty: boolean): Promise<Held | undefined> {
+  return sql().one<Held>(
     `UPDATE live_embeds
      SET lease_until = clock_timestamp() + make_interval(secs => $5),
          dirty = CASE WHEN $6::boolean THEN false ELSE dirty END
      WHERE ${KEY} AND lease_until = $4::timestamptz
-     RETURNING lease_until::text AS token, message_id`,
+     RETURNING lease_until::text AS token, message_id, created_at`,
     [...keyParams(key), token, LEASE_SECONDS, clearDirty],
   );
 }
@@ -243,40 +300,69 @@ async function dropLease(key: Key, token: string): Promise<void> {
   ]);
 }
 
-async function store(key: Key, messageId: string, puzzleNumber: number | null): Promise<void> {
+/** Remember an edit. created_at stays at the time the current message was posted. */
+async function storeEdit(key: Key, messageId: string, puzzleNumber: number | null): Promise<void> {
   await sql().all(
-    `INSERT INTO live_embeds (guild_id, channel_id, day, message_id, puzzle_number)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (guild_id, channel_id, day) DO UPDATE SET
-       message_id = EXCLUDED.message_id,
-       puzzle_number = EXCLUDED.puzzle_number`,
+    `UPDATE live_embeds SET message_id = $4, puzzle_number = $5 WHERE ${KEY}`,
     [...keyParams(key), messageId, puzzleNumber],
   );
 }
 
-async function fallback(
-  discord: DiscordApi,
-  interactionToken: string | undefined,
-  payload: unknown,
-  png: Uint8Array,
-): Promise<void> {
-  if (!interactionToken) return;
-  const follow = await discord.createFollowUpFile(interactionToken, payload, png, CHANNEL_IMAGE_FILENAME);
-  if (!follow.ok) logDiscordFailure("live-fallback", follow);
+/** Remember a new board. created_at is this post, not a later edit. */
+async function storeCreate(key: Key, messageId: string, puzzleNumber: number | null, createdAt: Date): Promise<void> {
+  await sql().all(
+    `INSERT INTO live_embeds (guild_id, channel_id, day, message_id, puzzle_number, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (guild_id, channel_id, day) DO UPDATE SET
+       message_id = EXCLUDED.message_id,
+       puzzle_number = EXCLUDED.puzzle_number,
+       created_at = EXCLUDED.created_at`,
+    [...keyParams(key), messageId, puzzleNumber, createdAt.toISOString()],
+  );
+}
+
+type LiveOp = "create" | "edit" | "fallback";
+
+async function recordLive(key: Key, op: LiveOp, result: BotMessageResult): Promise<void> {
+  const ok = result.ok;
+  const status = result.ok ? 200 : result.status;
+  const code = result.ok ? null : (result.code ?? null);
+  const message = result.ok ? null : sanitizeDiscordMessage(result.message, [env("DISCORD_BOT_TOKEN") ?? ""]);
+  try {
+    await sql().all(
+      `UPDATE live_embeds SET
+         last_op = $4,
+         last_http_status = $5,
+         last_discord_code = $6,
+         last_discord_message = $7,
+         last_at = clock_timestamp(),
+         ok_count = ok_count + CASE WHEN $8::boolean THEN 1 ELSE 0 END,
+         fail_count = fail_count + CASE WHEN $8::boolean THEN 0 ELSE 1 END
+       WHERE ${KEY}`,
+      [...keyParams(key), op, status, code, message, ok],
+    );
+  } catch (error) {
+    console.error(error instanceof Error ? error.name : "live-status");
+  }
 }
 
 /**
- * Publish the live message for this guild, channel, and Pacific day. Only the
+ * Publish the live board for this guild, channel, and Pacific day. Only the
  * instance that holds the row's lease renders and sends. An instance that finds
  * the lease held marks the row dirty and returns, and the holder publishes once
- * more before it lets go, so the last image always matches the latest board and
- * two instances cannot both post a first message.
+ * more before it lets go, so two instances cannot both post a first message or
+ * both post a fresh board when the 10-minute window expires.
+ * The current message is edited until it is {@link BOARD_REPOST_AFTER_MINUTES}
+ * old, measured from created_at at send time. A new post leaves the previous
+ * Discord message in place.
  */
 export async function publishLiveEmbed(
   guildId: string,
   channelId: string,
   now: Date,
   interactionToken?: string,
+  readNow?: () => Date,
+  readPlayers?: () => readonly string[],
 ): Promise<void> {
   const key: Key = { guildId, channelId, day: laDateString(now) };
   let token = await acquireLease(key);
@@ -289,7 +375,7 @@ export async function publishLiveEmbed(
         token = null;
         return;
       }
-      token = await publishOnce(key, now, held.token, interactionToken);
+      token = await publishOnce(key, now, held.token, interactionToken, readNow, readPlayers);
       if (!token) return;
       if (await releaseLease(key, token)) {
         token = null;
@@ -302,8 +388,72 @@ export async function publishLiveEmbed(
 }
 
 /** One render and send. Returns the current lease token, or null when the lease was lost. */
-async function publishOnce(key: Key, now: Date, token: string, interactionToken?: string): Promise<string | null> {
-  const board = await scoreboard(key.guildId, "today", now);
+function queuedPlayers(key: Key): string[] {
+  const job = jobs.get(`${key.guildId}\0${key.channelId}\0${key.day}`);
+  return job?.arrivals.map((arrival) => arrival.playerId) ?? [];
+}
+
+async function windowIds(key: Key): Promise<string[]> {
+  const rows = await sql().all<{ player_id: string }>(
+    `SELECT player_id FROM live_board_players
+     WHERE guild_id = $1 AND channel_id = $2 AND day = $3
+     ORDER BY ordinal, player_id`,
+    keyParams(key),
+  );
+  return rows.map((row) => row.player_id);
+}
+
+/** A new window keeps only the players in this send, in arrival order. */
+async function replaceWindow(key: Key, playerIds: readonly string[]): Promise<void> {
+  await sql().all(`DELETE FROM live_board_players WHERE guild_id = $1 AND channel_id = $2 AND day = $3`, keyParams(key));
+  let ordinal = 0;
+  for (const playerId of playerIds) {
+    ordinal += 1;
+    await sql().all(
+      `INSERT INTO live_board_players (guild_id, channel_id, day, player_id, ordinal)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (guild_id, channel_id, day, player_id) DO NOTHING`,
+      [...keyParams(key), playerId, ordinal],
+    );
+  }
+}
+
+/** An edit adds anyone who was not already on this board, after the people already listed. */
+async function addWindow(key: Key, playerIds: readonly string[]): Promise<void> {
+  const current = await sql().one<{ max: number | string }>(
+    `SELECT COALESCE(max(ordinal), 0)::int AS max FROM live_board_players
+     WHERE guild_id = $1 AND channel_id = $2 AND day = $3`,
+    keyParams(key),
+  );
+  let ordinal = Number(current?.max ?? 0);
+  for (const playerId of playerIds) {
+    ordinal += 1;
+    await sql().all(
+      `INSERT INTO live_board_players (guild_id, channel_id, day, player_id, ordinal)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (guild_id, channel_id, day, player_id) DO NOTHING`,
+      [...keyParams(key), playerId, ordinal],
+    );
+  }
+}
+
+async function publishOnce(
+  key: Key,
+  now: Date,
+  token: string,
+  interactionToken: string | undefined,
+  readNow?: () => Date,
+  readPlayers?: () => readonly string[],
+): Promise<string | null> {
+  // The clock and the batch are read when the message is sent, after debounce.
+  const sentAt = readNow?.() ?? now;
+  const batch = [...new Set([...(readPlayers?.() ?? []), ...queuedPlayers(key), ...peekArrivals(key)])];
+  const held = await renewLease(key, token, false);
+  if (!held) return null;
+  const fresh = !held.message_id || boardIsDue(held.created_at, sentAt);
+  if (fresh) await replaceWindow(key, batch);
+  else await addWindow(key, batch);
+  const board = await windowBoard(key.guildId, await windowIds(key), sentAt);
   const content = clip(playingLine(board.rows.map((row) => row.player.display_name)));
   const card: ChannelCard = { puzzleNumber: board.puzzle_number, players: panelsFromRows(board.rows) };
   let png: Uint8Array;
@@ -311,29 +461,50 @@ async function publishOnce(key: Key, now: Date, token: string, interactionToken?
     png = await renderChannelImage(card);
   } catch (error) {
     console.error(error instanceof Error ? error.name : "image");
-    return token;
-  }
-  // Check the lease again right before sending. An instance that lost it must not send an older board.
-  const held = await renewLease(key, token, false);
-  if (!held) return null;
-  const payload = messageBody(content, board.puzzle_number);
-  const discord = new DiscordApi();
-  if (held.message_id) {
-    const edited = await discord.editChannelFile(key.channelId, held.message_id, payload, png, CHANNEL_IMAGE_FILENAME);
-    if (edited.ok) {
-      await store(key, edited.id, board.puzzle_number);
-      return held.token;
-    }
-    logDiscordFailure("live-edit", edited);
-    // A failed edit leaves the previous attachment in place. Do not post a second message.
-    if (!edited.missingMessage) return held.token;
-  }
-  const created = await discord.createChannelFile(key.channelId, payload, png, CHANNEL_IMAGE_FILENAME);
-  if (!created.ok) {
-    logDiscordFailure("live-post", created);
-    if (created.missingPermission) await fallback(discord, interactionToken, payload, png);
     return held.token;
   }
-  await store(key, created.id, board.puzzle_number);
-  return held.token;
+  const still = await renewLease(key, held.token, false);
+  if (!still) return null;
+  const payload = messageBody(content, board.puzzle_number);
+  const discord = new DiscordApi();
+  if (still.message_id && !fresh) {
+    const edited = await discord.editChannelFile(key.channelId, still.message_id, payload, png, CHANNEL_IMAGE_FILENAME);
+    await recordLive(key, "edit", edited);
+    if (edited.ok) {
+      await storeEdit(key, edited.id, board.puzzle_number);
+      dropArrivals(key, batch);
+      return still.token;
+    }
+    logDiscordFailure("live-edit", edited);
+    if (edited.missingPermission && interactionToken) {
+      const hook = await discord.editFollowUpFile(interactionToken, still.message_id, payload, png, CHANNEL_IMAGE_FILENAME);
+      await recordLive(key, "edit", hook);
+      if (hook.ok) {
+        await storeEdit(key, hook.id, board.puzzle_number);
+        dropArrivals(key, batch);
+        return still.token;
+      }
+      logDiscordFailure("live-edit", hook);
+    }
+    // A failed edit leaves the previous message in place. A deleted message is posted again below.
+    if (!edited.missingMessage) return still.token;
+  }
+  const created = await discord.createChannelFile(key.channelId, payload, png, CHANNEL_IMAGE_FILENAME);
+  await recordLive(key, "create", created);
+  if (!created.ok) {
+    logDiscordFailure("live-post", created);
+    if (created.missingPermission && interactionToken) {
+      const follow = await discord.createFollowUpFile(interactionToken, payload, png, CHANNEL_IMAGE_FILENAME);
+      await recordLive(key, "fallback", follow);
+      if (follow.ok) {
+        await storeCreate(key, follow.id, board.puzzle_number, sentAt);
+        dropArrivals(key, batch);
+      }
+      else logDiscordFailure("live-fallback", follow);
+    }
+    return still.token;
+  }
+  await storeCreate(key, created.id, board.puzzle_number, sentAt);
+  dropArrivals(key, batch);
+  return still.token;
 }

@@ -23,6 +23,26 @@ const DROPPED_KEYS = new Set([
 /** Header-shaped values, in case a body echoes them. The matched token is not kept. */
 const HEADER_SECRET = /\b(?:Bearer|Basic|Bot)\s+[A-Za-z0-9._~+/=-]{8,}/g;
 
+const LIVE_MESSAGE_MAX = 200;
+
+/**
+ * Discord's error message only. Tokens, the Authorization header, and snowflake
+ * ids (channels, messages, guilds, users) are removed. Returns null when empty.
+ */
+export function sanitizeDiscordMessage(message: string | undefined | null, secrets: readonly string[] = []): string | null {
+  if (typeof message !== "string") return null;
+  let out = message.replace(HEADER_SECRET, "[redacted]");
+  out = out.replace(/\bauthorization\b\s*[:=]\s*\S+/gi, "authorization=[redacted]");
+  out = out.replace(/\b\d{17,22}\b/g, "[id]");
+  const needles = secrets.filter((secret) => secret.length >= 8).sort((left, right) => right.length - left.length);
+  for (const secret of needles) {
+    if (out.includes(secret)) out = out.split(secret).join("[redacted]");
+  }
+  out = out.replace(/\s+/g, " ").trim();
+  if (!out) return null;
+  return out.length <= LIVE_MESSAGE_MAX ? out : out.slice(0, LIVE_MESSAGE_MAX);
+}
+
 export type CommandErrorDetail = {
   code: number | null;
   message: string | null;

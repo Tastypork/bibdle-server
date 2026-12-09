@@ -1,5 +1,6 @@
 import { env } from "../env.ts";
 import { DISCORD_APPLICATION_ID } from "./constants.ts";
+import { sanitizeDiscordMessage } from "./error-detail.ts";
 
 export type DiscordUser = {
   id: string;
@@ -57,12 +58,15 @@ export type BotMessageResult =
       ok: false;
       status: number;
       code?: number;
+      /** Raw Discord `message`, sanitized before it is logged or stored. */
+      message?: string;
       missingMessage: boolean;
       missingPermission: boolean;
     };
 
 type DiscordJson = {
   code?: unknown;
+  message?: unknown;
   retry_after?: unknown;
   global?: unknown;
   id?: unknown;
@@ -126,10 +130,11 @@ function silentForm(form: FormData): FormData {
   return next;
 }
 
-export function logDiscordFailure(event: string, result: { status: number; code?: number; id?: string }): void {
+export function logDiscordFailure(event: string, result: { status: number; code?: number; id?: string; message?: string }): void {
   const code = result.code ?? 0;
   const presence = result.id ? "message" : "no-message";
-  console.log(`discord ${event} ${result.status} ${code} ${presence}`);
+  const message = sanitizeDiscordMessage(result.message, [env("DISCORD_BOT_TOKEN") ?? ""]);
+  console.log(`discord ${event} ${result.status} ${code} ${presence}${message ? ` ${message}` : ""}`);
 }
 
 function routeKey(method: string, path: string): string {
@@ -143,11 +148,12 @@ function asCode(value: unknown): number | undefined {
   return typeof value === "number" ? value : undefined;
 }
 
-function failure(status: number, code: number | undefined): BotMessageResult {
+function failure(status: number, code: number | undefined, message?: string): BotMessageResult {
   return {
     ok: false,
     status,
     code,
+    message,
     missingMessage: status === 404 || code === 10008,
     missingPermission: code === 50001 || code === 50013,
   };
@@ -238,10 +244,14 @@ async function send(
   return { status: lastStatus || 429, body: lastBody };
 }
 
+function discordMessage(body: DiscordJson): string | undefined {
+  return typeof body.message === "string" ? body.message : undefined;
+}
+
 function messageResult(status: number, body: DiscordJson): BotMessageResult {
-  if (status < 200 || status >= 300) return failure(status, asCode(body.code));
+  if (status < 200 || status >= 300) return failure(status, asCode(body.code), discordMessage(body));
   const id = typeof body.id === "string" ? body.id : "";
-  if (!id) return failure(status, asCode(body.code));
+  if (!id) return failure(status, asCode(body.code), discordMessage(body));
   return { ok: true, id };
 }
 
@@ -279,6 +289,7 @@ export class DiscordApi {
   async guildMember(accessToken: string, guildId: string): Promise<unknown | null> {
     const response = await fetch(`${this.base}/users/@me/guilds/${guildId}/member`, {
       headers: { authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(4_000),
     });
     if (response.status === 404 || response.status === 403) return null;
     if (!response.ok) throw new DiscordHttpError(response.status);
@@ -336,6 +347,20 @@ export class DiscordApi {
     form.set("payload_json", JSON.stringify({ content }));
     form.set("files[0]", new Blob([Buffer.from(file)]), filename);
     return this.botMessage("POST", `/channels/${channelId}/messages`, { form });
+  }
+
+  /** Edit an interaction follow-up while its token is still valid. */
+  async editFollowUpFile(
+    interactionToken: string,
+    messageId: string,
+    body: unknown,
+    file: Uint8Array,
+    filename: string,
+  ): Promise<BotMessageResult> {
+    const result = await send(this.base, "PATCH", `/webhooks/${DISCORD_APPLICATION_ID}/${interactionToken}/messages/${messageId}`, {
+      form: fileForm(body, file, filename),
+    });
+    return messageResult(result.status, result.body);
   }
 
   /** Interaction follow-up with a file. The token in the URL is the credential, not the bot token. */
