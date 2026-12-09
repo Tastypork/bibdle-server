@@ -273,7 +273,8 @@ Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display
     "http_status": 200,
     "deploy_id": "the production deploy id",
     "at": "2026-12-08T00:00:00.000Z",
-    "step": "commands"
+    "step": "commands",
+    "error_detail": null
   },
   "entry_point_handler": 1,
   "commands_skip": null,
@@ -301,7 +302,9 @@ Each env entry is only a boolean: whether that variable is set. Values, lengths,
 
 `content_files` maps each repo-relative `content/**/*.age` file this deploy reads (puzzle batches and `portraits.tar.age` when present) to the hex SHA-256 of those ciphertext bytes. It does not include decrypted bytes, payloads, or anything derived from `BIBDLE_PUZZLE_KEY`.
 
-`commands` is the newest production command registration, or `null` when none is stored. `step` is `token` when the client-credentials request failed, `commands` when the global command PUT ran, and `entry_point` when that PUT succeeded but the entry-point upsert did not. `http_status` is that step's status: a token `401` means the client secret was rejected, and a commands `403` means the app is missing `applications.commands` and needs reinstalling. `entry_point_handler` is the handler value Discord returned for the single global entry-point command. `1` is `APP_HANDLER`. It is `null` when that upsert did not return a handler. The row is finished only when both the global command PUT and the entry-point upsert return a 2xx status. Until then, a later request retries at most once every five minutes. These fields do not include the client secret or the access token.
+`commands` is the newest production command registration, or `null` when none is stored. `step` is `token` when the client-credentials request failed, `commands` when the global command PUT ran, and `entry_point` when that PUT succeeded but the entry-point handler was not confirmed. `http_status` is that step's status: a token `401` means the client secret was rejected, a commands `403` means the app is missing `applications.commands` and needs reinstalling, and a commands `400` means Discord rejected the global command payload. The global PUT sends the slash commands and exactly one entry-point command (`type` 4, `handler` 1). `entry_point_handler` is the handler value Discord returned for that command. `1` is `APP_HANDLER`. It is `null` when Discord did not return a handler. The row is finished when that PUT returns 2xx with handler `1`, or when a follow-up entry-point write returns 2xx. Until then, a later request retries at most once every five minutes.
+
+`commands.error_detail` is `null` when that attempt kept no Discord error body. After a non-2xx response it is Discord's JSON `code`, `message`, and `errors` only. `code` is the numeric error code or `null`. `message` is Discord's message or `null`. `errors` is the field-path object of nested `code` and `message` values, or `null`. Request headers, the Authorization header, tokens, and environment values are not included. Messages are clipped, and the whole object is clipped to 2000 characters. These fields do not include the client secret or the access token.
 
 `commands_skip` is why this request did not try to register: `not_production` when the Netlify deploy context is not `production`, `no_deploy_id` when that context is production but the deploy id is missing, and `missing_config` when `DISCORD_CLIENT_SECRET` is unset. It is `null` when registration may run. The field never includes secret values. The gate is `context.deploy.context` and `context.deploy.id` on the Netlify Functions handler ([Functions API reference](https://docs.netlify.com/build/functions/api/)). Deploy previews and branch deploys do not register commands. After a failed attempt, the function instance remembers that deploy id and, until five minutes have passed, later requests return without opening a direct database connection or taking the command advisory lock.
 
