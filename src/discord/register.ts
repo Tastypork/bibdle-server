@@ -1,11 +1,18 @@
 import { sql, withCommandLock } from "../db.ts";
 import { env } from "../env.ts";
 import { discordApiBase } from "./api.ts";
-import { slashCommands } from "./commands.ts";
+import {
+  ENTRY_POINT_APP_HANDLER,
+  entryPointCommand,
+  entryPointSeedFromList,
+  globalCommandPayload,
+  slashCommands,
+  type EntryPointSeed,
+} from "./commands.ts";
 import { DISCORD_APPLICATION_ID } from "./constants.ts";
+import { discordErrorDetail, type CommandErrorDetail } from "./error-detail.ts";
 
-/** Discord APP_HANDLER. Value 2 is DISCORD_LAUNCH_ACTIVITY and is not sent. */
-export const ENTRY_POINT_APP_HANDLER = 1;
+export { ENTRY_POINT_APP_HANDLER };
 
 export type CommandStep = "token" | "commands" | "entry_point";
 
@@ -26,6 +33,8 @@ export type CommandRegistration = {
   at: string;
   step: CommandStep;
   entry_point_handler: number | null;
+  /** Sanitized Discord error body, or null when that attempt did not keep one. */
+  error_detail: CommandErrorDetail | null;
 };
 
 type CredentialReaders = {
@@ -33,7 +42,23 @@ type CredentialReaders = {
   guildId: () => string | undefined;
 };
 
+type DiscordResult = {
+  status: number;
+  json: unknown;
+  detail: CommandErrorDetail | null;
+};
+
 const GUILD_ID = /^\d{2,32}$/;
+const ERROR_BODY_MAX = 32_000;
+const SECRET_ENV = [
+  "DISCORD_BOT_TOKEN",
+  "DISCORD_CLIENT_SECRET",
+  "DISCORD_PUBLIC_KEY",
+  "BIBDLE_PUZZLE_KEY",
+  "BIBDLE_SESSION_SECRET",
+  "DATABASE_URL",
+  "DISCORD_TEST_GUILD_ID",
+] as const;
 
 /** Discord's command endpoint for this app. Commands registered here appear in every server that installs it. */
 export function globalCommandsUrl(): string {
@@ -89,6 +114,27 @@ function registeredAt(value: unknown): string | null {
   return null;
 }
 
+function registrationSecrets(extra: Array<string | undefined>): string[] {
+  const values: string[] = [];
+  for (const name of SECRET_ENV) {
+    const value = env(name);
+    if (value && value.length >= 8) values.push(value);
+  }
+  for (const value of extra) {
+    if (value && value.length >= 8) values.push(value);
+  }
+  return [...new Set(values)];
+}
+
+function storedErrorDetail(value: unknown): CommandErrorDetail | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    return discordErrorDetail(JSON.parse(value), registrationSecrets([]));
+  } catch {
+    return null;
+  }
+}
+
 export async function latestCommandRegistration(): Promise<CommandRegistration | null> {
   const row = await sql().one<{
     deploy_id: string;
@@ -96,9 +142,10 @@ export async function latestCommandRegistration(): Promise<CommandRegistration |
     http_status: number | string;
     step: unknown;
     entry_point_handler: number | null;
+    error_detail: unknown;
     registered_at: unknown;
   }>(
-    `SELECT deploy_id, names, http_status, step, entry_point_handler, registered_at
+    `SELECT deploy_id, names, http_status, step, entry_point_handler, error_detail, registered_at
      FROM command_registrations
      ORDER BY registered_at DESC, deploy_id DESC
      LIMIT 1`,
@@ -115,109 +162,124 @@ export async function latestCommandRegistration(): Promise<CommandRegistration |
     at,
     step,
     entry_point_handler: typeof row.entry_point_handler === "number" ? row.entry_point_handler : null,
+    error_detail: storedErrorDetail(row.error_detail),
   };
 }
 
-async function discard(response: Response): Promise<void> {
-  await response.body?.cancel().catch(() => undefined);
+async function callDiscord(url: string, init: RequestInit, secrets: readonly string[]): Promise<DiscordResult> {
+  const response = await fetch(url, init);
+  const text = await response.text().catch(() => "");
+  const slice = text.length > ERROR_BODY_MAX ? text.slice(0, ERROR_BODY_MAX) : text;
+  let parsed: unknown = null;
+  if (slice) {
+    try {
+      parsed = JSON.parse(slice);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!response.ok) return { status: response.status, json: null, detail: discordErrorDetail(parsed, secrets) };
+  return { status: response.status, json: parsed, detail: null };
 }
 
-async function clientCredentials(secret: string): Promise<{ status: number; accessToken?: string }> {
+async function clientCredentials(
+  secret: string,
+): Promise<{ status: number; accessToken?: string; detail: CommandErrorDetail | null }> {
   const body = new URLSearchParams({
     grant_type: "client_credentials",
     scope: "applications.commands.update",
   });
   const basic = Buffer.from(`${DISCORD_APPLICATION_ID}:${secret}`).toString("base64");
-  const response = await fetch(oauthTokenUrl(), {
-    method: "POST",
-    headers: {
-      authorization: `Basic ${basic}`,
-      "content-type": "application/x-www-form-urlencoded",
+  const result = await callDiscord(
+    oauthTokenUrl(),
+    {
+      method: "POST",
+      headers: {
+        authorization: `Basic ${basic}`,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body,
     },
-    body,
-  });
-  if (!response.ok) {
-    await discard(response);
-    return { status: response.status };
-  }
-  try {
-    const parsed = (await response.json()) as { access_token?: unknown };
-    const accessToken = typeof parsed.access_token === "string" && parsed.access_token ? parsed.access_token : undefined;
-    return { status: response.status, accessToken };
-  } catch {
-    return { status: response.status };
-  }
+    registrationSecrets([secret, basic, `Basic ${basic}`]),
+  );
+  if (result.status < 200 || result.status >= 300) return { status: result.status, detail: result.detail };
+  const parsed = result.json;
+  const accessToken =
+    parsed && typeof parsed === "object" && typeof (parsed as { access_token?: unknown }).access_token === "string"
+      ? (parsed as { access_token: string }).access_token
+      : "";
+  return { status: result.status, accessToken: accessToken || undefined, detail: null };
 }
 
-async function putCommands(accessToken: string, url: string, commands: unknown[]): Promise<number> {
-  const response = await fetch(url, {
-    method: "PUT",
-    headers: {
-      authorization: `Bearer ${accessToken}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(commands),
-  });
-  await discard(response);
-  return response.status;
+function bearerHeaders(accessToken: string): HeadersInit {
+  return {
+    authorization: `Bearer ${accessToken}`,
+    "content-type": "application/json",
+  };
+}
+
+function handlerFrom(json: unknown): number | null {
+  if (!Array.isArray(json)) return null;
+  for (const command of json) {
+    if (!command || typeof command !== "object") continue;
+    const record = command as { type?: unknown; handler?: unknown };
+    if (record.type === 4 && typeof record.handler === "number") return record.handler;
+  }
+  return null;
+}
+
+async function discoverEntryPoint(headers: HeadersInit, secrets: readonly string[]): Promise<EntryPointSeed | null> {
+  try {
+    const listed = await callDiscord(globalCommandsUrl(), { headers }, secrets);
+    if (listed.status < 200 || listed.status >= 300) return null;
+    return entryPointSeedFromList(listed.json);
+  } catch {
+    return null;
+  }
 }
 
 /** Guild commands shadow global ones, so a leftover test-guild copy is removed. Failure here does not fail registration. */
-async function clearGuildCommands(accessToken: string, guildId: string | undefined): Promise<void> {
+async function clearGuildCommands(accessToken: string, guildId: string | undefined, secrets: readonly string[]): Promise<void> {
   if (!guildId || !GUILD_ID.test(guildId)) return;
   try {
-    const status = await putCommands(accessToken, guildCommandsUrl(guildId), []);
-    console.log(`command registration guild_cleanup ${status}`);
+    const result = await callDiscord(
+      guildCommandsUrl(guildId),
+      { method: "PUT", headers: bearerHeaders(accessToken), body: "[]" },
+      secrets,
+    );
+    console.log(`command registration guild_cleanup ${result.status}`);
   } catch {
     console.log("command registration guild_cleanup 0");
   }
 }
 
-async function upsertEntryPoint(accessToken: string): Promise<{ status: number; handler: number | null }> {
-  const headers = {
-    authorization: `Bearer ${accessToken}`,
-    "content-type": "application/json",
-  };
-  const listed = await fetch(globalCommandsUrl(), { headers });
-  if (!listed.ok) {
-    await discard(listed);
+async function upsertEntryPoint(
+  accessToken: string,
+  secrets: readonly string[],
+): Promise<{ status: number; handler: number | null; detail: CommandErrorDetail | null }> {
+  const headers = bearerHeaders(accessToken);
+  const listed = await callDiscord(globalCommandsUrl(), { headers }, secrets);
+  if (listed.status < 200 || listed.status >= 300) {
     console.log(`command registration entry_point ${listed.status}: launch`);
-    return { status: listed.status, handler: null };
+    return { status: listed.status, handler: null, detail: listed.detail };
   }
-  let existingId = "";
-  try {
-    const commands = (await listed.json()) as Array<{ id?: unknown; type?: unknown }>;
-    const found = commands.find((command) => command.type === 4 && typeof command.id === "string");
-    if (found && typeof found.id === "string") existingId = found.id;
-  } catch {
-    console.log("command registration entry_point 0: launch");
-    return { status: 0, handler: null };
-  }
-  const saved = await fetch(
-    existingId
-      ? `${globalCommandsUrl()}/${existingId}`
-      : globalCommandsUrl(),
+  const entry = entryPointCommand(entryPointSeedFromList(listed.json));
+  const saved = await callDiscord(
+    entry.id ? `${globalCommandsUrl()}/${entry.id}` : globalCommandsUrl(),
     {
-      method: existingId ? "PATCH" : "POST",
+      method: entry.id ? "PATCH" : "POST",
       headers,
-      body: JSON.stringify(
-        existingId
-          ? { handler: ENTRY_POINT_APP_HANDLER }
-          : { name: "launch", description: "Open Bibdle", type: 4, handler: ENTRY_POINT_APP_HANDLER },
-      ),
+      body: JSON.stringify(entry.id ? { handler: ENTRY_POINT_APP_HANDLER } : entry),
     },
+    secrets,
   );
   console.log(`command registration entry_point ${saved.status}: launch`);
-  if (!saved.ok) {
-    await discard(saved);
-    return { status: saved.status, handler: null };
-  }
-  try {
-    const parsed = (await saved.json()) as { handler?: unknown };
-    return { status: saved.status, handler: typeof parsed.handler === "number" ? parsed.handler : null };
-  } catch {
-    return { status: saved.status, handler: null };
-  }
+  if (saved.status < 200 || saved.status >= 300) return { status: saved.status, handler: null, detail: saved.detail };
+  const handler =
+    saved.json && typeof saved.json === "object" && typeof (saved.json as { handler?: unknown }).handler === "number"
+      ? (saved.json as { handler: number }).handler
+      : null;
+  return { status: saved.status, handler, detail: null };
 }
 
 function is2xx(status: number): boolean {
@@ -231,20 +293,31 @@ async function storeRegistration(input: {
   handler: number | null;
   complete: boolean;
   at: Date;
+  detail: CommandErrorDetail | null;
 }): Promise<void> {
   const names = commandNames();
   await sql().all(
     `INSERT INTO command_registrations (
-       deploy_id, names, http_status, step, entry_point_handler, complete, registered_at
-     ) VALUES ($1, $2::text[], $3, $4, $5, $6, $7)
+       deploy_id, names, http_status, step, entry_point_handler, complete, registered_at, error_detail
+     ) VALUES ($1, $2::text[], $3, $4, $5, $6, $7, $8)
      ON CONFLICT (deploy_id) DO UPDATE SET
        names = EXCLUDED.names,
        http_status = EXCLUDED.http_status,
        step = EXCLUDED.step,
        entry_point_handler = EXCLUDED.entry_point_handler,
        complete = EXCLUDED.complete,
-       registered_at = EXCLUDED.registered_at`,
-    [input.deployId, names, input.status, input.step, input.handler, input.complete, input.at.toISOString()],
+       registered_at = EXCLUDED.registered_at,
+       error_detail = EXCLUDED.error_detail`,
+    [
+      input.deployId,
+      names,
+      input.status,
+      input.step,
+      input.handler,
+      input.complete,
+      input.at.toISOString(),
+      input.detail ? JSON.stringify(input.detail) : null,
+    ],
   );
   console.log(`command registration ${input.step} ${input.status}: ${names.join(", ")}`);
 }
@@ -285,29 +358,49 @@ async function registerDeploy(deployId: string, readers: CredentialReaders, now:
     let step: CommandStep = "token";
     let handler: number | null = null;
     let complete = false;
+    let detail: CommandErrorDetail | null = null;
     try {
       const token = await clientCredentials(secret);
       if (!token.accessToken) {
         status = token.status;
+        detail = token.detail;
       } else {
-        status = await putCommands(token.accessToken, globalCommandsUrl(), slashCommands);
+        const secrets = registrationSecrets([secret, token.accessToken, `Bearer ${token.accessToken}`]);
+        const headers = bearerHeaders(token.accessToken);
+        const seed = await discoverEntryPoint(headers, secrets);
+        const put = await callDiscord(
+          globalCommandsUrl(),
+          { method: "PUT", headers, body: JSON.stringify(globalCommandPayload(seed)) },
+          secrets,
+        );
+        status = put.status;
         step = "commands";
-        if (is2xx(status)) {
-          const entry = await upsertEntryPoint(token.accessToken);
-          if (!is2xx(entry.status)) {
-            status = entry.status;
-            step = "entry_point";
-          } else {
-            handler = entry.handler;
+        if (!is2xx(status)) {
+          detail = put.detail;
+        } else {
+          handler = handlerFrom(put.json);
+          if (handler === ENTRY_POINT_APP_HANDLER) {
+            console.log(`command registration entry_point ${status}: launch`);
             complete = true;
-            await clearGuildCommands(token.accessToken, readers.guildId());
+          } else {
+            const entry = await upsertEntryPoint(token.accessToken, secrets);
+            if (!is2xx(entry.status)) {
+              status = entry.status;
+              step = "entry_point";
+              detail = entry.detail;
+            } else {
+              handler = entry.handler;
+              complete = true;
+            }
           }
+          if (complete) await clearGuildCommands(token.accessToken, readers.guildId(), secrets);
         }
       }
     } catch {
       status = 0;
+      detail = null;
     }
-    await storeRegistration({ deployId, status, step, handler, complete, at: now });
+    await storeRegistration({ deployId, status, step, handler, complete, at: now, detail });
     if (complete) {
       completedDeploys.add(deployId);
       retryNotBefore.delete(deployId);
@@ -320,8 +413,8 @@ async function registerDeploy(deployId: string, readers: CredentialReaders, now:
 /**
  * Registers from the Netlify function deploy context. A non-production context,
  * a missing deploy id, or missing Discord config does not call Discord.
- * A failed attempt is retried at most once every five minutes until both the
- * global command PUT and the entry-point upsert return 2xx.
+ * A failed attempt is retried at most once every five minutes until the global
+ * command PUT succeeds and the entry-point handler is confirmed.
  */
 export async function ensureCommandsRegistered(
   gate?: DeployGate,

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { afterEach, describe, it } from "node:test";
 import pg from "pg";
 import { handleRequest } from "../src/api/router.ts";
-import { slashCommands } from "../src/discord/commands.ts";
+import { globalCommandPayload } from "../src/discord/commands.ts";
 import { DISCORD_APPLICATION_ID } from "../src/discord/constants.ts";
 import {
   ENTRY_POINT_APP_HANDLER,
@@ -104,18 +104,31 @@ describe("production command registration", () => {
         return new Response(JSON.stringify({ access_token: ACCESS, leaked: SECRET }), { status: 200 });
       }
       if (url.endsWith(`/applications/${DISCORD_APPLICATION_ID}/commands`) && init?.method === "PUT") {
-        return new Response(JSON.stringify({ leaked: SECRET }), { status: 200 });
+        return new Response(
+          JSON.stringify([{ id: "900000000000000001", type: 4, name: "Launch", handler: ENTRY_POINT_APP_HANDLER, leaked: SECRET }]),
+          { status: 200 },
+        );
       }
       if (url.endsWith(`/guilds/${GUILD}/commands`) && init?.method === "PUT") {
         return new Response("[]", { status: 200 });
       }
       if (url.endsWith(`/applications/${DISCORD_APPLICATION_ID}/commands`) && (init?.method ?? "GET") === "GET") {
-        return new Response(JSON.stringify([{ id: "entry-1", type: 4, name: "Launch", leaked: SECRET }]), { status: 200 });
-      }
-      if (url.endsWith("/commands/entry-1") && init?.method === "PATCH") {
-        return new Response(JSON.stringify({ id: "entry-1", type: 4, handler: ENTRY_POINT_APP_HANDLER, leaked: SECRET }), {
-          status: 200,
-        });
+        return new Response(
+          JSON.stringify([
+            {
+              id: "900000000000000001",
+              type: 4,
+              name: "Launch",
+              description: "Launch Activity",
+              handler: 2,
+              dm_permission: false,
+              integration_types: [0, 1],
+              contexts: [0, 1, 2],
+              leaked: SECRET,
+            },
+          ]),
+          { status: 200 },
+        );
       }
       return new Response(JSON.stringify({ leaked: SECRET }), { status: 500 });
     }) as typeof fetch;
@@ -129,13 +142,15 @@ describe("production command registration", () => {
         deploy_id: string;
         at: string;
         step: string;
+        error_detail: unknown;
       };
       assert.deepEqual(commands.names, commandNames());
       assert.equal(commands.http_status, 200);
       assert.equal(commands.deploy_id, "deploy-commands");
       assert.equal(commands.step, "commands");
+      assert.equal(commands.error_detail, null);
       assert.equal(Number.isNaN(Date.parse(commands.at)), false);
-      assert.deepEqual(Object.keys(commands).sort(), ["at", "deploy_id", "http_status", "names", "step"]);
+      assert.deepEqual(Object.keys(commands).sort(), ["at", "deploy_id", "error_detail", "http_status", "names", "step"]);
       assert.equal(health.json?.entry_point_handler, 1);
       assert.equal(health.json?.commands_skip, null);
       assert.equal(health.text.includes(SECRET), false);
@@ -159,14 +174,22 @@ describe("production command registration", () => {
       const decoded = Buffer.from(basic.slice(6), "base64").toString("utf8");
       assert.equal(decoded.startsWith(`${DISCORD_APPLICATION_ID}:`), true);
       assert.equal(decoded.slice(DISCORD_APPLICATION_ID.length + 1) === SECRET, true);
-      const put = calls.find((call) => call.method === "PUT");
+      const put = calls.find((call) => call.method === "PUT" && !call.url.includes("/guilds/"));
       assert.equal(put?.url, `https://discord.com/api/v10/applications/${DISCORD_APPLICATION_ID}/commands`);
       assert.equal(put?.authorization === `Bearer ${ACCESS}`, true);
       assert.equal(put?.authorization?.includes(SECRET), false);
-      assert.deepEqual(JSON.parse(put?.body ?? "null"), slashCommands);
-      const patch = calls.find((call) => call.method === "PATCH");
-      assert.equal(patch?.url.endsWith("/commands/entry-1"), true);
-      assert.deepEqual(JSON.parse(patch?.body ?? "null"), { handler: 1 });
+      const payload = JSON.parse(put?.body ?? "null") as Array<{ type?: number; handler?: number; name?: string; id?: string }>;
+      assert.deepEqual(
+        payload,
+        globalCommandPayload({ id: "900000000000000001", name: "Launch", description: "Launch Activity" }),
+      );
+      assert.equal(payload.filter((command) => command.type === 4).length, 1);
+      assert.equal(payload.find((command) => command.type === 4)?.handler, 1);
+      assert.equal(payload.find((command) => command.type === 4)?.name, "Launch");
+      assert.equal(put?.body.includes(SECRET), false);
+      assert.equal(put?.body.includes("dm_permission"), false);
+      assert.equal(calls.some((call) => call.method === "PATCH"), false);
+      assert.equal(calls.some((call) => call.method === "POST" && call.url.endsWith("/commands")), false);
       const before = calls.length;
       const again = await api("GET", "/api/health", { deploy });
       assert.equal(again.json?.entry_point_handler, 1);
@@ -229,7 +252,8 @@ describe("production command registration", () => {
       assert.equal(putCommands.step, "commands");
       assert.equal(putCommands.http_status, 403);
       assert.equal(forbidden.json?.entry_point_handler, null);
-      assert.equal(calls.filter((call) => call.method === "GET" && call.url.endsWith("/commands")).length, 0);
+      assert.equal(calls.filter((call) => call.method === "PATCH").length, 0);
+      assert.equal(calls.filter((call) => call.method === "POST" && call.url.endsWith("/commands")).length, 0);
       const logged = logs.join("\n");
       const body = `${denied.text}\n${forbidden.text}\n${logged}`;
       assert.equal(body.includes(SECRET), false);
@@ -240,7 +264,118 @@ describe("production command registration", () => {
     }
   });
 
-  it("posts one entry-point command when none exists and coalesces concurrent callers", async () => {
+  it("records a sanitized commands 400 and does not retry inside five minutes", async () => {
+    rememberEnv();
+    const bot = "canary-discord-bot-token-zz";
+    process.env.DISCORD_CLIENT_SECRET = SECRET;
+    process.env.DISCORD_BOT_TOKEN = bot;
+    process.env.DISCORD_TEST_GUILD_ID = GUILD;
+    delete process.env.DISCORD_API_BASE;
+    const calls: Call[] = [];
+    const logs: string[] = [];
+    const originalFetch = globalThis.fetch;
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map((part) => String(part)).join(" "));
+    };
+    const discordMessage = `You cannot remove this app's Entry Point command in a bulk update operation. ${SECRET} ${bot}`;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, authorization: headers.get("authorization"), body: bodyText(init?.body) });
+      if (url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: ACCESS, leaked: SECRET }), { status: 200 });
+      if (method === "GET") {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "900000000000000001",
+              type: 4,
+              name: "Launch",
+              description: "Launch Activity",
+              handler: 2,
+              dm_permission: true,
+              leaked: SECRET,
+              authorization: `Bearer ${ACCESS}`,
+            },
+          ]),
+          { status: 200, headers: { authorization: `Bearer ${bot}` } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          code: 50240,
+          message: discordMessage,
+          errors: {
+            _errors: [{ code: "ENTRY_POINT_COMMAND_MUST_BE_INCLUDED", message: `Include the entry point. ${ACCESS}` }],
+            "0": {
+              name: {
+                _errors: [{ code: "BASE_TYPE_BAD_LENGTH", message: "Must be between 1 and 32 in length." }],
+                token: SECRET,
+                access_token: ACCESS,
+              },
+              authorization: `Bearer ${SECRET}`,
+            },
+          },
+          access_token: ACCESS,
+          authorization: `Bot ${bot}`,
+          token: bot,
+          headers: { authorization: `Bearer ${ACCESS}` },
+        }),
+        { status: 400, headers: { authorization: `Bearer ${bot}`, "x-canary": bot } },
+      );
+    }) as typeof fetch;
+    try {
+      const denied = await api("GET", "/api/health", { deploy: production("deploy-commands-400") });
+      const commands = denied.json?.commands as {
+        step: string;
+        http_status: number;
+        error_detail: {
+          code: number | null;
+          message: string | null;
+          errors: {
+            _errors: Array<{ code: string; message: string }>;
+            "0": { name: { _errors: Array<{ code: string; message: string }> } };
+          };
+        };
+      };
+      assert.equal(denied.status, 200);
+      assert.equal(commands.step, "commands");
+      assert.equal(commands.http_status, 400);
+      assert.equal(denied.json?.entry_point_handler, null);
+      assert.deepEqual(commands.error_detail, {
+        code: 50240,
+        message: "You cannot remove this app's Entry Point command in a bulk update operation. [redacted] [redacted]",
+        errors: {
+          _errors: [{ code: "ENTRY_POINT_COMMAND_MUST_BE_INCLUDED", message: "Include the entry point. [redacted]" }],
+          "0": {
+            name: {
+              _errors: [{ code: "BASE_TYPE_BAD_LENGTH", message: "Must be between 1 and 32 in length." }],
+            },
+          },
+        },
+      });
+      const put = calls.find((call) => call.method === "PUT");
+      assert.deepEqual(
+        JSON.parse(put?.body ?? "null"),
+        globalCommandPayload({ id: "900000000000000001", name: "Launch", description: "Launch Activity" }),
+      );
+      assert.equal(calls.filter((call) => call.method === "PUT" && call.url.includes("/guilds/")).length, 0);
+      assert.equal(calls.filter((call) => call.method === "PATCH").length, 0);
+      const before = calls.length;
+      await api("GET", "/api/health", { deploy: production("deploy-commands-400") });
+      assert.equal(calls.length, before);
+      const recorded = `${denied.text}\n${logs.join("\n")}`;
+      for (const canary of [SECRET, ACCESS, bot, "Bearer ", "Basic "]) {
+        assert.equal(recorded.includes(canary), false, canary);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+      console.log = originalLog;
+    }
+  });
+
+  it("includes one entry-point command in the global overwrite when none exists and coalesces callers", async () => {
     rememberEnv();
     process.env.DISCORD_CLIENT_SECRET = SECRET;
     process.env.DISCORD_TEST_GUILD_ID = GUILD;
@@ -251,9 +386,11 @@ describe("production command registration", () => {
       const url = String(input);
       calls.push({ url, method: init?.method ?? "GET", authorization: null, body: bodyText(init?.body) });
       if (url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: ACCESS }), { status: 200 });
+      if (init?.method === "PUT" && !url.includes("/guilds/")) {
+        return new Response(JSON.stringify([{ type: 4, handler: 1, name: "launch" }]), { status: 200 });
+      }
       if (init?.method === "PUT") return new Response("{}", { status: 200 });
       if ((init?.method ?? "GET") === "GET") return new Response("[]", { status: 200 });
-      if (init?.method === "POST") return new Response(JSON.stringify({ handler: 1 }), { status: 201 });
       return new Response("{}", { status: 500 });
     }) as typeof fetch;
     try {
@@ -261,13 +398,14 @@ describe("production command registration", () => {
       await Promise.all([ensureCommandsRegistered(gate), ensureCommandsRegistered(gate)]);
       assert.equal(calls.filter((call) => call.url.endsWith("/oauth2/token")).length, 1);
       assert.equal(calls.filter((call) => call.method === "PUT" && !call.url.includes("/guilds/")).length, 1);
-      assert.equal(calls.filter((call) => call.method === "POST" && call.url.endsWith("/commands")).length, 1);
-      const created = JSON.parse(calls.find((call) => call.method === "POST" && call.url.endsWith("/commands"))?.body ?? "null") as {
+      assert.equal(calls.filter((call) => call.method === "POST" && call.url.endsWith("/commands")).length, 0);
+      const created = JSON.parse(calls.find((call) => call.method === "PUT" && !call.url.includes("/guilds/"))?.body ?? "null") as Array<{
         type: number;
-        handler: number;
-      };
-      assert.equal(created.type, 4);
-      assert.equal(created.handler, ENTRY_POINT_APP_HANDLER);
+        handler?: number;
+      }>;
+      const entryPoints = created.filter((command) => command.type === 4);
+      assert.equal(entryPoints.length, 1);
+      assert.equal(entryPoints[0]?.handler, ENTRY_POINT_APP_HANDLER);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -286,7 +424,11 @@ describe("production command registration", () => {
       const method = init?.method ?? "GET";
       calls.push(`${method} ${url}`);
       if (url.endsWith("/oauth2/token")) return new Response(JSON.stringify({ access_token: ACCESS }), { status: 200 });
-      if (method === "PUT") return new Response("{}", { status: allow || url.includes("/guilds/") ? 200 : 403 });
+      if (method === "PUT") {
+        const ok = allow || url.includes("/guilds/");
+        const body = ok && !url.includes("/guilds/") ? JSON.stringify([{ type: 4, handler: 1 }]) : "{}";
+        return new Response(body, { status: ok ? 200 : 403 });
+      }
       if (method === "GET") return new Response(JSON.stringify([{ id: "entry-1", type: 4 }]), { status: 200 });
       if (method === "PATCH") return new Response(JSON.stringify({ handler: 1 }), { status: 200 });
       return new Response("{}", { status: 500 });
