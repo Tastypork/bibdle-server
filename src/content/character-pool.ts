@@ -32,6 +32,27 @@ export type ScheduledCharacter = {
 const POOL: readonly PoolCharacter[] = POOL_CHARACTERS;
 const byId = new Map(POOL.map((character) => [character.id, character]));
 
+/**
+ * Census ids whose stored name is the bare shared name. The id is the person.
+ * These are the identities already used for trivia. They are not puzzle answers.
+ */
+const CENSUS_PERSON: Readonly<Record<string, string>> = {
+  elisabeth: "elizabeth",
+  "john-the-apostle": "john-apostle",
+  "james-1": "james",
+  "james-3": "james-the-just",
+  "joseph-1": "joseph",
+  "joseph-6": "joseph-of-nazareth",
+  "joseph-7": "joseph-of-arimathea",
+  "mary-1": "mary",
+  "mary-3": "mary-of-bethany",
+  "jesus-1": "jesus",
+};
+
+for (const poolId of Object.values(CENSUS_PERSON)) {
+  if (!byId.has(poolId)) throw new Error("A census identity does not match a pool id");
+}
+
 type Via = "id" | "name" | "alias" | "display";
 type Claim = { id: string; via: Via };
 
@@ -112,11 +133,31 @@ function apostleBasis(token: string): string | null {
   return null;
 }
 
+/** A one-word name that more than one pool person uses, or that begins another pool person's name. */
+function sharedBareName(token: string): boolean {
+  if (!token || token.includes(" ")) return false;
+  const owners = new Set<string>();
+  for (const character of POOL) {
+    const labels = [character.name, displayName(character), ...character.aliases];
+    for (const label of labels) {
+      const norm = normalize(label);
+      if (norm === token || norm.startsWith(`${token} `)) {
+        owners.add(character.id);
+        break;
+      }
+    }
+  }
+  return owners.size > 1;
+}
+
 /**
  * The pool character this record is, when the person is unambiguous.
- * Census ids, KJV spellings, and titles such as "the Apostle" can differ from the pool id.
+ * A known census id wins over the bare stored name. A bare name that more than
+ * one person uses stays unmapped.
  */
 export function poolCharacterFor(input: IdentityInput): PoolCharacter | undefined {
+  const recorded = CENSUS_PERSON[input.id.toLowerCase()];
+  if (recorded) return byId.get(recorded);
   const exact = byId.get(input.id);
   if (exact) return exact;
 
@@ -126,21 +167,19 @@ export function poolCharacterFor(input: IdentityInput): PoolCharacter | undefine
     parts.push(`${input.name} ${input.label}`);
   }
   parts.push(input.id.replaceAll("-", " "));
-  const stem = input.id.toLowerCase().replace(/-\d+$/, "");
-  if (stem !== input.id.toLowerCase()) parts.push(stem.replaceAll("-", " "));
 
-  type Hit = Claim & { length: number };
+  type Hit = Claim & { length: number; token: string };
   const hits: Hit[] = [];
   const seen = new Set<string>();
   for (const part of parts) {
     for (const token of variants(part)) {
       if (seen.has(token)) continue;
       seen.add(token);
-      for (const claim of tokenIndex.get(token) ?? []) hits.push({ ...claim, length: token.length });
+      for (const claim of tokenIndex.get(token) ?? []) hits.push({ ...claim, length: token.length, token });
       const basis = apostleBasis(token);
       if (!basis) continue;
       for (const character of POOL) {
-        if (normalize(character.name) === basis) hits.push({ id: character.id, via: "name", length: token.length });
+        if (normalize(character.name) === basis) hits.push({ id: character.id, via: "name", length: token.length, token });
       }
     }
   }
@@ -148,13 +187,12 @@ export function poolCharacterFor(input: IdentityInput): PoolCharacter | undefine
   const best = Math.max(...hits.map((hit) => hit.length));
   const top = hits.filter((hit) => hit.length === best);
   const ids = [...new Set(top.map((hit) => hit.id))];
-  if (ids.length === 1) return byId.get(ids[0]);
-
-  const exactStem = ids.filter((id) => id === stem);
-  if (exactStem.length === 1) return byId.get(exactStem[0]);
-  const prefixed = ids.filter((id) => id.startsWith(`${stem}-`));
-  if (exactStem.length === 0 && prefixed.length === 1) return byId.get(prefixed[0]);
-  return undefined;
+  if (ids.length !== 1) return undefined;
+  const winner = ids[0];
+  if (!winner) return undefined;
+  const tokens = top.filter((hit) => hit.id === winner).map((hit) => hit.token);
+  if (tokens.length > 0 && tokens.every((token) => sharedBareName(token))) return undefined;
+  return byId.get(winner);
 }
 
 /** Name the player sees. Unmapped records keep the stored name. */

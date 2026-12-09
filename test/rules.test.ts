@@ -278,7 +278,8 @@ describe("character pool", () => {
     assert.equal(poolCharacterFor({ id: "philip-evangelist", name: "Philip the Evangelist", aliases: [] })?.id, "philip-evangelist");
     assert.equal(poolCharacterFor({ id: "john-9", name: "John the Baptist", aliases: [] })?.id, "john-the-baptist");
     assert.equal(poolCharacterFor({ id: "john-1", name: "John", aliases: [] }), undefined);
-    assert.equal(poolCharacterFor({ id: "saul-1", name: "Saul", aliases: [] })?.id, "saul-king");
+    assert.equal(poolCharacterFor({ id: "saul-1", name: "Saul", aliases: [] }), undefined);
+    assert.equal(poolCharacterFor({ id: "saul-king", name: "Saul", aliases: ["King Saul"] })?.id, "saul-king");
     assert.equal(poolCharacterFor({ id: "paul-1", name: "Saul of Tarsus", aliases: [] })?.id, "paul");
     assert.equal(poolCharacterFor({ id: "joseph-1", name: "Joseph", aliases: [] })?.id, "joseph");
     assert.equal(
@@ -290,6 +291,102 @@ describe("character pool", () => {
     assert.equal(playerFacingName("joseph-of-nazareth", "Joseph"), "Joseph the Carpenter");
     assert.equal(playerFacingName("elisabeth-1", "Elisabeth"), "Elizabeth");
     assert.equal(playerFacingName("zedek-1", "Zedek Fixture"), "Zedek Fixture");
+  });
+
+  it("keeps numbered census ids for shared bare names on the right person", () => {
+    const bare = (id: string, name: string) => poolCharacterFor({ id, name, aliases: [] });
+    assert.equal(bare("elisabeth", "Elisabeth")?.id, "elizabeth");
+    assert.equal(bare("john-the-apostle", "John")?.id, "john-apostle");
+    assert.equal(bare("james-1", "James")?.id, "james");
+    assert.equal(bare("james-3", "James")?.id, "james-the-just");
+    assert.equal(bare("joseph-1", "Joseph")?.id, "joseph");
+    assert.equal(bare("joseph-6", "Joseph")?.id, "joseph-of-nazareth");
+    assert.equal(bare("joseph-7", "Joseph")?.id, "joseph-of-arimathea");
+    assert.equal(bare("mary-1", "Mary")?.id, "mary");
+    assert.equal(bare("mary-3", "Mary")?.id, "mary-of-bethany");
+    assert.equal(bare("jesus-1", "Jesus")?.id, "jesus");
+    assert.equal(bare("james-9", "James"), undefined);
+    assert.equal(bare("joseph-9", "Joseph"), undefined);
+    assert.equal(bare("mary-9", "Mary"), undefined);
+    assert.equal(playerFacingName("james-1", "James"), "James");
+    assert.equal(playerFacingName("james-3", "James"), "James the Just");
+    assert.equal(playerFacingName("joseph-1", "Joseph"), "Joseph");
+    assert.equal(playerFacingName("joseph-6", "Joseph"), "Joseph the Carpenter");
+    assert.equal(playerFacingName("joseph-7", "Joseph"), "Joseph of Arimathea");
+    assert.equal(playerFacingName("mary-1", "Mary"), "Mary");
+    assert.equal(playerFacingName("mary-3", "Mary"), "Mary of Bethany");
+
+    const row = (id: string, name: string): RosterRow => ({
+      id,
+      name,
+      aliases: [],
+      label: null,
+      testament: "New",
+      firstBook: "Matthew",
+      roles: ["Disciple"],
+      tribe: "Judah",
+      era: "Life of Jesus",
+      gender: "Male",
+    });
+    const roster: RosterRow[] = [
+      row("james-3", "James"),
+      row("joseph-6", "Joseph"),
+      row("joseph-7", "Joseph"),
+      row("mary-3", "Mary"),
+    ];
+    const key = personKey(roster);
+    assert.equal(key("james-3"), "james-the-just");
+    assert.equal(key("james"), "james");
+    assert.equal(key("joseph-6"), "joseph-of-nazareth");
+    assert.equal(key("joseph-of-nazareth"), "joseph-of-nazareth");
+    assert.equal(key("joseph"), "joseph");
+    assert.equal(key("joseph-7"), "joseph-of-arimathea");
+    assert.equal(key("mary-3"), "mary-of-bethany");
+    assert.equal(traitMap(roster, ["joseph-of-nazareth"]).get("joseph-of-nazareth")?.id, "joseph-6");
+
+    const payload: ClassicPayload = {
+      kind: "classic",
+      characterId: "joseph-6",
+      name: "Joseph",
+      firstLetter: "J",
+      description: "sentinel",
+      traits: answer,
+    };
+    const applied = applyGuess(payload, [], "joseph-of-nazareth", traitMap(roster, ["joseph-of-nazareth"]), key);
+    assert.equal(applied.ok, true);
+    if (!applied.ok) return;
+    assert.equal(applied.entry.feedback.correct, true);
+    const done = presentGame({ mode: "classic", payload, entries: [applied.entry], puzzleNumber: 3 });
+    assert.equal(done.reveal?.answer, "Joseph the Carpenter");
+    const other = applyGuess(payload, [], "joseph", traitMap(roster, ["joseph"]), key);
+    assert.equal(other.ok, true);
+    if (!other.ok) return;
+    assert.equal(other.entry.feedback.correct, false);
+
+    const close = characterScheduleProblems(
+      [
+        { puzzleId: "a", mode: "classic", day: "2026-04-01", identity: { id: "james-1", name: "James", aliases: [] } },
+        { puzzleId: "b", mode: "classic", day: "2026-04-02", identity: { id: "james-3", name: "James", aliases: [] } },
+        { puzzleId: "c", mode: "classic", day: "2026-04-03", identity: { id: "joseph-1", name: "Joseph", aliases: [] } },
+        { puzzleId: "d", mode: "classic", day: "2026-04-04", identity: { id: "joseph-6", name: "Joseph", aliases: [] } },
+        { puzzleId: "e", mode: "classic", day: "2026-04-05", identity: { id: "joseph-7", name: "Joseph", aliases: [] } },
+        { puzzleId: "f", mode: "classic", day: "2026-04-06", identity: { id: "mary-1", name: "Mary", aliases: [] } },
+        { puzzleId: "g", mode: "classic", day: "2026-04-07", identity: { id: "mary-3", name: "Mary", aliases: [] } },
+      ],
+      {
+        requirePool: true,
+        eligibleClassic: new Set([
+          "james",
+          "james-the-just",
+          "joseph",
+          "joseph-of-nazareth",
+          "joseph-of-arimathea",
+          "mary",
+          "mary-of-bethany",
+        ]),
+      },
+    );
+    assert.deepEqual(close, []);
   });
 
   it("keeps the 7-day gap, separates the same day, and cycles Classic", () => {
