@@ -61,7 +61,7 @@ const EMPTY_CHANNEL_POSTS: HealthReport["channel_posts"] = {
 async function channelPostCounts(): Promise<HealthReport["channel_posts"]> {
   const today = laDateString(new Date());
   const live = await sql().one<{ count: number | string }>(
-    `SELECT count(*)::int AS count FROM live_embeds WHERE day = $1::date`,
+    `SELECT count(*)::int AS count FROM live_embeds WHERE day = $1::date AND message_id IS NOT NULL`,
     [today],
   );
   const recap = await sql().one<{ posted: number | string; skipped: number | string }>(

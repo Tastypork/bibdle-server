@@ -6,7 +6,8 @@ import { noteLaunch } from "../src/auth/players.ts";
 import { handleRequest } from "../src/api/router.ts";
 import { sql } from "../src/db.ts";
 import { DiscordApi, resetDiscordRateLimits } from "../src/discord/api.ts";
-import { refreshLiveEmbed, resetLiveEmbedQueue, setLiveEmbedDebounce } from "../src/discord/live.ts";
+import { renderChannelCard, setChannelImageRenderer } from "../src/discord/channel-image.ts";
+import { publishLiveEmbed, refreshLiveEmbed, resetLiveEmbedQueue, setLiveEmbedDebounce } from "../src/discord/live.ts";
 import { signDiscordBody } from "../src/discord/verify.ts";
 import { runScheduledCloseOut } from "../src/game/closeout.ts";
 import { addDays, laDateString, laHour, laMidnightUtc } from "../src/time.ts";
@@ -347,6 +348,96 @@ describe("bot channel posts", () => {
       assert.ok(channelEdits(slow.hits, "222").length <= 2);
       assert.ok(channelEdits(slow.hits, "222").length >= 1);
       await slow.close();
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it("lets one instance publish at a time, so overlapping publishes post once and pick up the later change", async () => {
+    await loadCorpus();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    const slow = await startMock(async (hit) => {
+      if (hit.method === "POST" && /\/channels\/[^/]+\/messages$/.test(hit.path)) {
+        posts += 1;
+        if (posts === 1) await gate;
+        return { status: 200, json: { id: `msg-${posts}` } };
+      }
+      return { status: 200, json: { id: hit.path.split("/").pop() } };
+    });
+    useBot(slow.url);
+    const { token } = await signIn();
+    try {
+      await noteLaunch("111", "222");
+      const now = new Date();
+      // publishLiveEmbed skips the per-instance queue, so each call stands in for a separate function instance.
+      const first = publishLiveEmbed("111", "222", now);
+      await waitFor(() => posts === 1);
+      const solved = await api("POST", "/api/game/classic/guess", { token, body: { index: 0, guess_id: ANSWER_ID } });
+      assert.equal(solved.status, 200, solved.text);
+      await publishLiveEmbed("111", "222", now);
+      await publishLiveEmbed("111", "222", now);
+      assert.equal(slow.hits.length, 1);
+      const waiting = await sql().one<{ dirty: boolean; held: boolean; message_id: string | null }>(
+        `SELECT dirty, lease_until > now() AS held, message_id FROM live_embeds WHERE guild_id = '111' AND channel_id = '222'`,
+      );
+      assert.deepEqual(waiting, { dirty: true, held: true, message_id: null });
+      release();
+      await first;
+      assert.equal(channelPosts(slow.hits, "222").length, 1);
+      assert.equal(channelEdits(slow.hits, "222").length, 1);
+      assert.equal(messagePayload(channelPosts(slow.hits, "222")[0]?.body ?? "").content, "No finished games yet.");
+      const edit = channelEdits(slow.hits, "222")[0];
+      assert.equal(edit?.path.endsWith("/msg-1"), true);
+      assert.equal(messagePayload(edit?.body ?? "").content, "Ada Player is playing");
+      const settled = await sql().one<{ dirty: boolean; lease_until: Date | null; message_id: string | null }>(
+        `SELECT dirty, lease_until, message_id FROM live_embeds WHERE guild_id = '111' AND channel_id = '222'`,
+      );
+      assert.deepEqual(settled, { dirty: false, lease_until: null, message_id: "msg-1" });
+    } finally {
+      release();
+      await slow.close();
+    }
+  });
+
+  it("takes over a lease that ran out, and sends nothing once its own lease is taken", async () => {
+    await loadCorpus();
+    const mock = await startMock();
+    useBot(mock.url);
+    try {
+      await noteLaunch("111", "222");
+      const now = new Date();
+      await sql().all(
+        `INSERT INTO live_embeds (guild_id, channel_id, day, lease_until, dirty)
+         VALUES ('111', '222', $1, now() - interval '1 second', true)`,
+        [laDateString(now)],
+      );
+      await publishLiveEmbed("111", "222", now);
+      assert.equal(channelPosts(mock.hits, "222").length, 1);
+      assert.equal(channelEdits(mock.hits, "222").length, 0);
+      const taken = await sql().one<{ dirty: boolean; lease_until: Date | null; message_id: string | null }>(
+        `SELECT dirty, lease_until, message_id FROM live_embeds WHERE guild_id = '111' AND channel_id = '222'`,
+      );
+      assert.deepEqual(taken, { dirty: false, lease_until: null, message_id: "msg-1" });
+
+      // Another instance takes the lease while this one is still rendering.
+      setChannelImageRenderer(async (card) => {
+        await sql().all(
+          `UPDATE live_embeds SET lease_until = clock_timestamp() + interval '30 seconds'
+           WHERE guild_id = '111' AND channel_id = '222'`,
+        );
+        return (await renderChannelCard(card)).png;
+      });
+      const before = mock.hits.length;
+      await publishLiveEmbed("111", "222", now);
+      assert.equal(mock.hits.length, before);
+      const other = await sql().one<{ held: boolean; message_id: string | null }>(
+        `SELECT lease_until > now() AS held, message_id FROM live_embeds WHERE guild_id = '111' AND channel_id = '222'`,
+      );
+      assert.deepEqual(other, { held: true, message_id: "msg-1" });
     } finally {
       await mock.close();
     }

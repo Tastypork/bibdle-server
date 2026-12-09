@@ -8,9 +8,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 /** Logical pixels. The PNG is this layout multiplied by CHANNEL_IMAGE_SCALE. */
 const PAD_X = 32;
-const PAD_Y = 22;
-const TITLE_SIZE = 28;
-const TITLE_GAP = 18;
+const PAD_Y = 20;
+const TITLE_SIZE = 16;
+const TITLE_GAP = 16;
 const AVATAR = 80;
 const AVATAR_GAP = 12;
 const BOX = 28;
@@ -19,15 +19,26 @@ const PANEL_GAP_X = 20;
 const PANEL_GAP_Y = 18;
 const COLUMNS = 4;
 const TITLE_ONLY_INNER = 300;
+const BADGE_H = 22;
+const BADGE_SIZE = 13;
+const BADGE_FLAME_W = 9;
+const BADGE_FLAME_H = 12;
+const BADGE_PAD = 7;
+const BADGE_GAP = 3;
+/** Inter SemiBold digits are close to 0.62em wide. The number is centred in its slot, so a small error does not show. */
+const BADGE_DIGIT = BADGE_SIZE * 0.62;
 
 export const CHANNEL_IMAGE_SCALE = 2;
 export const CHANNEL_IMAGE_FILENAME = "bibdle.png";
 
 export const CHANNEL_PALETTE = {
   background: "#1a1428",
-  title: "#f4ead2",
-  rule: "#e7d7a8",
+  title: "#b7ad9a",
   ring: "#e7d7a8",
+  badge: "#1a1428",
+  badgeText: "#f4ead2",
+  flame: "#f08a3c",
+  flameCore: "#ffd27a",
   green: "#1f8a5b",
   yellow: "#e0b045",
   orange: "#e07a32",
@@ -43,6 +54,8 @@ export type ChannelPlayer = {
   avatarUrl: string | null;
   boxes: readonly string[];
   inProgress: readonly boolean[];
+  /** Daily streak. A badge is drawn over the avatar when it is 1 or more. */
+  streak: number;
 };
 
 export type ChannelCard = {
@@ -61,8 +74,22 @@ export type ChannelImageBox = {
   marker: { cx: number; cy: number };
 };
 
+export type ChannelImageBadge = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** A point on the badge fill, left of the flame. */
+  fillX: number;
+  fillY: number;
+  flame: { x: number; y: number; w: number; h: number };
+  text: { x: number; y: number; value: string };
+};
+
 export type ChannelImagePanel = {
   avatar: { cx: number; cy: number; r: number };
+  /** Null when the player has no streak to show. */
+  badge: ChannelImageBadge | null;
   boxes: ChannelImageBox[];
 };
 
@@ -127,7 +154,38 @@ export function placeholderColor(userId: string): string {
   return PLACEHOLDERS[hash % PLACEHOLDERS.length] ?? PLACEHOLDERS[0];
 }
 
-export function channelImageLayout(panelCount: number, minInnerWidth = 0): ChannelImageLayout {
+/** The number shown on a streak badge, or null when no badge is drawn. */
+export function streakLabel(streak: number): string | null {
+  if (!Number.isFinite(streak) || streak < 1) return null;
+  const whole = Math.floor(streak);
+  return whole > 999 ? "999+" : String(whole);
+}
+
+function badgeFor(avatar: { cx: number; cy: number; r: number }, streak: number): ChannelImageBadge | null {
+  const value = streakLabel(streak);
+  if (!value) return null;
+  const textW = value.length * BADGE_DIGIT;
+  const w = BADGE_PAD + BADGE_FLAME_W + BADGE_GAP + textW + BADGE_PAD;
+  const x = avatar.cx + avatar.r + 4 - w;
+  const y = avatar.cy + avatar.r + 2 - BADGE_H;
+  const flameX = x + BADGE_PAD;
+  return {
+    x,
+    y,
+    w,
+    h: BADGE_H,
+    fillX: x + 3.5,
+    fillY: y + BADGE_H / 2,
+    flame: { x: flameX, y: y + (BADGE_H - BADGE_FLAME_H) / 2, w: BADGE_FLAME_W, h: BADGE_FLAME_H },
+    text: { x: flameX + BADGE_FLAME_W + BADGE_GAP + textW / 2, y: y + BADGE_H / 2 + BADGE_SIZE * 0.36, value },
+  };
+}
+
+export function channelImageLayout(
+  panelCount: number,
+  minInnerWidth = 0,
+  streaks: readonly number[] = [],
+): ChannelImageLayout {
   const count = Math.max(0, panelCount);
   const boxRow = 5 * BOX + 4 * BOX_GAP;
   const panelW = Math.max(AVATAR, boxRow);
@@ -164,10 +222,8 @@ export function channelImageLayout(panelCount: number, minInnerWidth = 0): Chann
         marker: { cx: boxX + BOX * 0.8, cy: boxesY + BOX * 0.2 },
       });
     }
-    panels.push({
-      avatar: { cx: x + panelW / 2, cy: y + AVATAR / 2, r: AVATAR / 2 },
-      boxes,
-    });
+    const avatar = { cx: x + panelW / 2, cy: y + AVATAR / 2, r: AVATAR / 2 };
+    panels.push({ avatar, badge: badgeFor(avatar, streaks[index] ?? 0), boxes });
   }
   return {
     width,
@@ -189,8 +245,11 @@ export async function renderChannelImage(card: ChannelCard): Promise<Uint8Array>
 export async function renderChannelCard(card: ChannelCard): Promise<{ png: Uint8Array; layout: ChannelImageLayout }> {
   await ensureWasm();
   const title = channelTitle(card.puzzleNumber);
-  const minInner = Math.ceil((await measureTitle(title)) + 8);
-  const layout = channelImageLayout(card.players.length, minInner);
+  const layout = channelImageLayout(
+    card.players.length,
+    0,
+    card.players.map((player) => player.streak),
+  );
   const images = new Map<string, Uint8Array>();
   const avatars: Array<Uint8Array | null> = [];
   for (let index = 0; index < card.players.length; index += 1) {
@@ -303,21 +362,6 @@ function avatarHref(index: number): string {
   return `https://bibdle.invalid/avatars/${index}.png`;
 }
 
-async function measureTitle(text: string): Promise<number> {
-  const svg = `<svg width="1200" height="80" xmlns="http://www.w3.org/2000/svg"><text x="0" y="56" font-family="Inter" font-size="${TITLE_SIZE}">${escapeXml(text)}</text></svg>`;
-  const resvg = new Resvg(svg, {
-    font: { fontBuffers: [fontBytes().slice()], defaultFontFamily: "Inter", sansSerifFamily: "Inter" },
-  });
-  try {
-    const box = resvg.getBBox();
-    const width = box && box.width > 0 ? box.width : text.length * TITLE_SIZE * 0.62;
-    box?.free();
-    return width;
-  } finally {
-    resvg.free();
-  }
-}
-
 function cardSvg(
   layout: ChannelImageLayout,
   title: string,
@@ -329,10 +373,6 @@ function cardSvg(
   body.push(`<rect width="${num(layout.width)}" height="${num(layout.height)}" fill="${CHANNEL_PALETTE.background}"/>`);
   body.push(
     `<text x="${num(layout.title.x)}" y="${num(layout.title.y)}" text-anchor="middle" font-family="Inter" font-size="${TITLE_SIZE}" fill="${CHANNEL_PALETTE.title}">${escapeXml(title)}</text>`,
-  );
-  const ruleY = layout.title.y + 8;
-  body.push(
-    `<line x1="${PAD_X}" y1="${num(ruleY)}" x2="${num(layout.width - PAD_X)}" y2="${num(ruleY)}" stroke="${CHANNEL_PALETTE.rule}" stroke-width="1" opacity="0.55"/>`,
   );
   layout.panels.forEach((panel, index) => {
     const player = players[index];
@@ -349,6 +389,7 @@ function cardSvg(
     body.push(
       `<circle cx="${num(cx)}" cy="${num(cy)}" r="${num(r)}" fill="none" stroke="${CHANNEL_PALETTE.ring}" stroke-width="3"/>`,
     );
+    if (panel.badge) body.push(badgeSvg(panel.badge));
     panel.boxes.forEach((box, boxIndex) => {
       const color = boxColor(player?.boxes[boxIndex] ?? "gray");
       const inProgress = color === "gray" && player?.inProgress[boxIndex] === true;
@@ -360,6 +401,20 @@ function cardSvg(
     });
   });
   return `<?xml version="1.0" encoding="UTF-8"?><svg width="${num(layout.width)}" height="${num(layout.height)}" viewBox="0 0 ${num(layout.width)} ${num(layout.height)}" xmlns="http://www.w3.org/2000/svg">${clips.length ? `<defs>${clips.join("")}</defs>` : ""}${body.join("")}</svg>`;
+}
+
+function badgeSvg(badge: ChannelImageBadge): string {
+  const { flame, text } = badge;
+  // The flame is drawn in a 9 by 12 box and scaled to the slot.
+  const sx = flame.w / 9;
+  const sy = flame.h / 12;
+  const at = `translate(${num(flame.x)} ${num(flame.y)}) scale(${num(sx)} ${num(sy)})`;
+  return [
+    `<rect x="${num(badge.x)}" y="${num(badge.y)}" width="${num(badge.w)}" height="${num(badge.h)}" rx="${num(badge.h / 2)}" fill="${CHANNEL_PALETTE.badge}" stroke="${CHANNEL_PALETTE.ring}" stroke-width="1.5"/>`,
+    `<path transform="${at}" d="M4.9 0C5.3 2.2 7 3.3 8 5.1C8.7 6.3 9 7.3 9 8.2C9 10.4 7.1 12 4.5 12C1.9 12 0 10.4 0 8.2C0 6.6 0.8 5.4 1.9 4.3C2.1 5.3 2.6 5.9 3.2 6.2C3 4 3.6 1.7 4.9 0Z" fill="${CHANNEL_PALETTE.flame}"/>`,
+    `<path transform="${at}" d="M4.6 6.4C5.4 7.4 6.6 8.2 6.6 9.5C6.6 10.6 5.7 11.3 4.5 11.3C3.3 11.3 2.4 10.6 2.4 9.5C2.4 8.3 3.6 7.6 4.6 6.4Z" fill="${CHANNEL_PALETTE.flameCore}"/>`,
+    `<text x="${num(text.x)}" y="${num(text.y)}" text-anchor="middle" font-family="Inter" font-size="${BADGE_SIZE}" fill="${CHANNEL_PALETTE.badgeText}">${escapeXml(text.value)}</text>`,
+  ].join("");
 }
 
 function boxColor(box: string): "green" | "yellow" | "orange" | "red" | "gray" {

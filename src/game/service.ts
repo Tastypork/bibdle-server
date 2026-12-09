@@ -79,6 +79,11 @@ export async function dayState(playerId: string, now = new Date()) {
     [playerId, today],
   );
   const help = await sql().one<{ help_seen_at: Date | null }>(`SELECT help_seen_at FROM players WHERE id = $1`, [playerId]);
+  const finishedDays = await sql().all<FinishedDay>(
+    `SELECT day::text AS day, mode, status, box
+     FROM games WHERE player_id = $1 AND status IN ('solved', 'missed')`,
+    [playerId],
+  );
   const byMode = new Map(games.map((game) => [game.mode, game]));
   const available = new Set(puzzles.map((puzzle) => puzzle.mode));
   const result: Record<string, { status: string; guesses_used?: number; box?: string; available: boolean }> = {};
@@ -102,6 +107,7 @@ export async function dayState(playerId: string, now = new Date()) {
     date_pt: today,
     next_reset_at: nextLaMidnightUtc(now).toISOString(),
     games: result,
+    streak: { daily: dailyStreak(finishedDays, today) },
     help_seen_at: help?.help_seen_at ? help.help_seen_at.toISOString() : null,
   };
 }

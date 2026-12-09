@@ -80,6 +80,7 @@ export function panelsFromRows(rows: readonly BoardRow[]): ChannelPlayer[] {
       avatarUrl: row.player.avatar,
       boxes,
       inProgress: MODE_ORDER.map((mode, index) => boxes[index] === "gray" && active.has(mode)),
+      streak: row.streak,
     };
   });
 }
@@ -105,7 +106,9 @@ function messageBody(content: string, puzzleNumber: number | null): Record<strin
 
 /**
  * One live embed per guild, channel (a thread id when the launch is in a thread),
- * and Pacific day. Calls in the same burst share one Discord edit.
+ * and Pacific day. Calls in the same burst on one function instance share one
+ * Discord edit. Across instances, the lease in publishLiveEmbed keeps it to one
+ * publisher at a time.
  */
 export function refreshLiveEmbed(guildId: string, channelId: string, options: LiveEmbedOptions = {}): Promise<void> {
   if (!guildId || !channelId || !env("DISCORD_BOT_TOKEN")) return Promise.resolve();
@@ -143,7 +146,7 @@ async function run(key: string, guildId: string, channelId: string): Promise<voi
     const now = job.now;
     const token = job.interactionToken;
     try {
-      await publish(guildId, channelId, now, token);
+      await publishLiveEmbed(guildId, channelId, now, token);
     } catch (error) {
       console.error(error instanceof Error ? error.name : "embed");
     }
@@ -160,20 +163,94 @@ async function run(key: string, guildId: string, channelId: string): Promise<voi
   for (const resolve of waiters) resolve();
 }
 
-async function store(
-  guildId: string,
-  channelId: string,
-  day: string,
-  messageId: string,
-  puzzleNumber: number | null,
-): Promise<void> {
+/** Longer than one render and send. A holder that dies lets go after this long. */
+const LEASE_SECONDS = 45;
+/** A holder stops after this many passes so one instance cannot publish forever. */
+const MAX_PASSES = 6;
+
+type Key = { guildId: string; channelId: string; day: string };
+
+const KEY = `guild_id = $1 AND channel_id = $2 AND day = $3`;
+
+function keyParams(key: Key): string[] {
+  return [key.guildId, key.channelId, key.day];
+}
+
+/**
+ * Take the lease on this live message, or tell the holder there is more to
+ * publish. The token is the lease's own expiry, so every later statement can
+ * check that this instance still holds it. Each statement is its own
+ * transaction, which is all a transaction-mode pooler allows.
+ */
+async function acquireLease(key: Key): Promise<string | null> {
+  await sql().all(
+    `INSERT INTO live_embeds (guild_id, channel_id, day) VALUES ($1, $2, $3)
+     ON CONFLICT (guild_id, channel_id, day) DO NOTHING`,
+    keyParams(key),
+  );
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const taken = await sql().one<{ token: string }>(
+      `UPDATE live_embeds
+       SET lease_until = clock_timestamp() + make_interval(secs => $4)
+       WHERE ${KEY} AND (lease_until IS NULL OR lease_until < clock_timestamp())
+       RETURNING lease_until::text AS token`,
+      [...keyParams(key), LEASE_SECONDS],
+    );
+    if (taken) return taken.token;
+    const marked = await sql().one(
+      `UPDATE live_embeds SET dirty = true
+       WHERE ${KEY} AND lease_until >= clock_timestamp()
+       RETURNING 1 AS ok`,
+      keyParams(key),
+    );
+    if (marked) return null;
+    // The holder let go between the two statements. Try to take the lease again.
+  }
+  return null;
+}
+
+/** Extend the lease. Returns nothing when another instance has taken it over. */
+async function renewLease(
+  key: Key,
+  token: string,
+  clearDirty: boolean,
+): Promise<{ token: string; message_id: string | null } | undefined> {
+  return sql().one<{ token: string; message_id: string | null }>(
+    `UPDATE live_embeds
+     SET lease_until = clock_timestamp() + make_interval(secs => $5),
+         dirty = CASE WHEN $6::boolean THEN false ELSE dirty END
+     WHERE ${KEY} AND lease_until = $4::timestamptz
+     RETURNING lease_until::text AS token, message_id`,
+    [...keyParams(key), token, LEASE_SECONDS, clearDirty],
+  );
+}
+
+/** Let go, unless another instance asked for one more publish in the meantime. */
+async function releaseLease(key: Key, token: string): Promise<boolean> {
+  const released = await sql().one(
+    `UPDATE live_embeds SET lease_until = NULL
+     WHERE ${KEY} AND lease_until = $4::timestamptz AND dirty = false
+     RETURNING 1 AS ok`,
+    [...keyParams(key), token],
+  );
+  return released !== undefined;
+}
+
+async function dropLease(key: Key, token: string): Promise<void> {
+  await sql().all(`UPDATE live_embeds SET lease_until = NULL WHERE ${KEY} AND lease_until = $4::timestamptz`, [
+    ...keyParams(key),
+    token,
+  ]);
+}
+
+async function store(key: Key, messageId: string, puzzleNumber: number | null): Promise<void> {
   await sql().all(
     `INSERT INTO live_embeds (guild_id, channel_id, day, message_id, puzzle_number)
      VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (guild_id, channel_id, day) DO UPDATE SET
        message_id = EXCLUDED.message_id,
        puzzle_number = EXCLUDED.puzzle_number`,
-    [guildId, channelId, day, messageId, puzzleNumber],
+    [...keyParams(key), messageId, puzzleNumber],
   );
 }
 
@@ -188,8 +265,45 @@ async function fallback(
   if (!follow.ok) logDiscordFailure("live-fallback", follow);
 }
 
-async function publish(guildId: string, channelId: string, now: Date, interactionToken?: string): Promise<void> {
-  const board = await scoreboard(guildId, "today", now);
+/**
+ * Publish the live message for this guild, channel, and Pacific day. Only the
+ * instance that holds the row's lease renders and sends. An instance that finds
+ * the lease held marks the row dirty and returns, and the holder publishes once
+ * more before it lets go, so the last image always matches the latest board and
+ * two instances cannot both post a first message.
+ */
+export async function publishLiveEmbed(
+  guildId: string,
+  channelId: string,
+  now: Date,
+  interactionToken?: string,
+): Promise<void> {
+  const key: Key = { guildId, channelId, day: laDateString(now) };
+  let token = await acquireLease(key);
+  if (!token) return;
+  try {
+    for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+      // Clear dirty before the board is read. A change after this point sets it again.
+      const held = await renewLease(key, token, true);
+      if (!held) {
+        token = null;
+        return;
+      }
+      token = await publishOnce(key, now, held.token, interactionToken);
+      if (!token) return;
+      if (await releaseLease(key, token)) {
+        token = null;
+        return;
+      }
+    }
+  } finally {
+    if (token) await dropLease(key, token).catch(() => undefined);
+  }
+}
+
+/** One render and send. Returns the current lease token, or null when the lease was lost. */
+async function publishOnce(key: Key, now: Date, token: string, interactionToken?: string): Promise<string | null> {
+  const board = await scoreboard(key.guildId, "today", now);
   const content = clip(playingLine(board.rows.map((row) => row.player.display_name)));
   const card: ChannelCard = { puzzleNumber: board.puzzle_number, players: panelsFromRows(board.rows) };
   let png: Uint8Array;
@@ -197,29 +311,29 @@ async function publish(guildId: string, channelId: string, now: Date, interactio
     png = await renderChannelImage(card);
   } catch (error) {
     console.error(error instanceof Error ? error.name : "image");
-    return;
+    return token;
   }
+  // Check the lease again right before sending. An instance that lost it must not send an older board.
+  const held = await renewLease(key, token, false);
+  if (!held) return null;
   const payload = messageBody(content, board.puzzle_number);
   const discord = new DiscordApi();
-  const existing = await sql().one<{ message_id: string }>(
-    `SELECT message_id FROM live_embeds WHERE guild_id = $1 AND channel_id = $2 AND day = $3`,
-    [guildId, channelId, board.date_pt],
-  );
-  if (existing) {
-    const edited = await discord.editChannelFile(channelId, existing.message_id, payload, png, CHANNEL_IMAGE_FILENAME);
+  if (held.message_id) {
+    const edited = await discord.editChannelFile(key.channelId, held.message_id, payload, png, CHANNEL_IMAGE_FILENAME);
     if (edited.ok) {
-      await store(guildId, channelId, board.date_pt, edited.id, board.puzzle_number);
-      return;
+      await store(key, edited.id, board.puzzle_number);
+      return held.token;
     }
     logDiscordFailure("live-edit", edited);
     // A failed edit leaves the previous attachment in place. Do not post a second message.
-    if (!edited.missingMessage) return;
+    if (!edited.missingMessage) return held.token;
   }
-  const created = await discord.createChannelFile(channelId, payload, png, CHANNEL_IMAGE_FILENAME);
+  const created = await discord.createChannelFile(key.channelId, payload, png, CHANNEL_IMAGE_FILENAME);
   if (!created.ok) {
     logDiscordFailure("live-post", created);
     if (created.missingPermission) await fallback(discord, interactionToken, payload, png);
-    return;
+    return held.token;
   }
-  await store(guildId, channelId, board.date_pt, created.id, board.puzzle_number);
+  await store(key, created.id, board.puzzle_number);
+  return held.token;
 }

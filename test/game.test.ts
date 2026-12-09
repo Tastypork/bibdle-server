@@ -134,7 +134,11 @@ describe("daily game", () => {
     assert.equal(games.classic.box, "orange");
     assert.equal(games["scripture-or-shakespeare"].status, "in_progress");
     assert.equal(day.json?.date_pt, today);
+    assert.deepEqual(day.json?.streak, { daily: { current: 1, best: 1 } });
     assertNoHidden(day.json);
+    const fresh = await signIn("user-fresh", "Fresh Player");
+    const empty = await api("GET", "/api/day", { token: fresh.token, guild: "111" });
+    assert.deepEqual(empty.json?.streak, { daily: { current: 0, best: 0 } });
   });
 
   it("sets help_seen_at once", async () => {

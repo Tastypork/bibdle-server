@@ -16,6 +16,7 @@ import {
   renderChannelCard,
   setAvatarLoader,
   setChannelImageRenderer,
+  streakLabel,
   type ChannelPlayer,
 } from "../src/discord/channel-image.ts";
 import { playingLine, refreshLiveEmbed, resetLiveEmbedQueue, setLiveEmbedDebounce } from "../src/discord/live.ts";
@@ -103,6 +104,35 @@ describe("channel image", () => {
     assert.equal(one.panels[0]?.boxes.length, 5);
   });
 
+  it("sizes the streak badge to its number and draws none without a streak", () => {
+    assert.equal(streakLabel(0), null);
+    assert.equal(streakLabel(-3), null);
+    assert.equal(streakLabel(Number.NaN), null);
+    assert.equal(streakLabel(1), "1");
+    assert.equal(streakLabel(42), "42");
+    assert.equal(streakLabel(1500), "999+");
+    const layout = channelImageLayout(4, 0, [0, 3, 45, 678]);
+    const [none, one, two, three] = layout.panels.map((panel) => panel.badge);
+    assert.equal(none, null);
+    assert.ok(one && two && three);
+    assert.ok(one.w < two.w && two.w < three.w);
+    assert.equal(one.h, two.h);
+    for (const [index, badge] of [one, two, three].entries()) {
+      const avatar = layout.panels[index + 1]?.avatar;
+      assert.ok(avatar);
+      // Right edge and bottom edge stay just outside the avatar ring, whatever the width.
+      assert.equal(badge.x + badge.w, avatar.cx + avatar.r + 4);
+      assert.equal(badge.y + badge.h, avatar.cy + avatar.r + 2);
+      assert.ok(badge.x > avatar.cx - avatar.r);
+    }
+    // A badge never changes the card size or where the boxes sit.
+    const plain = channelImageLayout(4, 0);
+    assert.equal(layout.width, plain.width);
+    assert.equal(layout.height, plain.height);
+    assert.deepEqual(layout.panels[2]?.boxes, plain.panels[2]?.boxes);
+    assert.equal(layout.title.size, 16);
+  });
+
   it("renders a title and no player panels when nobody has finished", async () => {
     const rendered = await renderChannelCard({ puzzleNumber: 42, players: [] });
     const png = decode(rendered.png);
@@ -135,6 +165,7 @@ describe("channel image", () => {
       avatarUrl: `https://cdn.discordapp.com/avatars/p${index}/hash.png`,
       boxes: index === 0 ? ["green", "yellow", "orange", "red", "gray"] : ["green", "gray", "gray", "gray", "gray"],
       inProgress: index === 0 ? [false, false, false, false, true] : [false, false, false, false, false],
+      streak: index === 0 ? 12 : 0,
     }));
     const rendered = await renderChannelCard({ puzzleNumber: 42, players });
     const png = decode(rendered.png);
@@ -164,6 +195,18 @@ describe("channel image", () => {
       const outside = pixel(png, panel.avatar.cx - panel.avatar.r + 2, panel.avatar.cy - panel.avatar.r + 2);
       assert.equal(near(outside, rgb), false);
     });
+    const badge = first.badge;
+    assert.ok(badge);
+    assert.equal(badge.text.value, "12");
+    // The badge sits over the avatar's lower right and covers the picture there.
+    assert.ok(Math.hypot(badge.fillX - first.avatar.cx, badge.fillY - first.avatar.cy) < first.avatar.r);
+    assert.ok(badge.fillX > first.avatar.cx && badge.fillY > first.avatar.cy);
+    assert.ok(near(pixel(png, badge.fillX, badge.fillY), CHANNEL_PALETTE.badge));
+    assert.ok(near(pixel(png, badge.flame.x + badge.flame.w / 2, badge.flame.y + badge.flame.h * 0.45), CHANNEL_PALETTE.flame, 40));
+    const second = layout.panels[1];
+    assert.ok(second);
+    assert.equal(second.badge, null);
+    assert.ok(near(pixel(png, second.avatar.cx + 13, second.avatar.cy + 31), colors[1]));
     const bytes = Buffer.from(rendered.png);
     assert.equal(bytes.includes(Buffer.from("Zebraquill Sentinel Answer")), false);
     assert.equal(bytes.includes(Buffer.from("points")), false);
@@ -191,6 +234,7 @@ describe("channel image", () => {
           avatarUrl: "https://cdn.discordapp.com/avatars/42/abc.png",
           boxes: ["green", "gray", "gray", "gray", "gray"],
           inProgress: [false, false, false, false, false],
+          streak: 1,
         },
       ],
     });
@@ -210,6 +254,7 @@ describe("channel image", () => {
           avatarUrl: null,
           boxes: ["gray", "gray", "gray", "gray", "gray"],
           inProgress: [false, false, false, false, false],
+          streak: 0,
         },
       ],
     });
@@ -379,6 +424,7 @@ describe("channel image", () => {
             avatarUrl: null,
             boxes: ["green", "gray", "gray", "gray", "gray"],
             inProgress: [false, false, false, false, false],
+            streak: 1,
           },
         ],
       });
@@ -457,6 +503,7 @@ describe("channel image", () => {
           avatarUrl: `https://cdn.discordapp.com/avatars/${player.id}/hash.png`,
           boxes: [player.box, "gray", "gray", "gray", "gray"],
           inProgress: [false, false, false, false, false],
+          streak: 1,
         })),
       });
       assert.equal(direct.layout.columns, 4);
