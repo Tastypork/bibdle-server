@@ -6,6 +6,7 @@ import { isDirectChannel } from "../discord/live.ts";
 import { env } from "../env.ts";
 import { laDateString } from "../time.ts";
 import { MODE_ORDER, parseMode, type Mode } from "../modes.ts";
+import { resultColor, resultFacts, resultLabel, storedResultColor } from "./scoring.ts";
 import { dayShareText, gameShareText } from "./share-text.ts";
 import type { Entry, Feedback } from "./types.ts";
 
@@ -44,13 +45,27 @@ export async function shareCard(
 async function shareTextFor(playerId: string, guildId: string, game: string, now: Date): Promise<string> {
   const today = laDateString(now);
   if (game === "day") {
-    const rows = await sql().all<{ mode: Mode; box: string; puzzle_number: number | null }>(
-      `SELECT mode, box, puzzle_number FROM games
-       WHERE player_id = $1 AND guild_id = $2 AND day = $3 AND status IN ('solved', 'missed')`,
+    const rows = await sql().all<{
+      mode: Mode;
+      status: "solved" | "missed";
+      box: string | null;
+      puzzle_number: number | null;
+      guesses_used: number;
+      correct_count: number;
+    }>(
+      `SELECT g.mode, g.status, g.box, g.puzzle_number,
+              (SELECT count(*)::int FROM guesses q WHERE q.game_id = g.id) AS guesses_used,
+              (SELECT count(*)::int FROM guesses q WHERE q.game_id = g.id AND (q.feedback->>'correct') = 'true') AS correct_count
+       FROM games g
+       WHERE g.player_id = $1 AND g.guild_id = $2 AND g.day = $3 AND g.status IN ('solved', 'missed')`,
       [playerId, guildId, today],
     );
     if (rows.length === 0) throw new ApiError(404, "not_found", "Finish a game before sharing.");
-    const boxes = MODE_ORDER.map((mode) => rows.find((row) => row.mode === mode)?.box ?? "gray");
+    const boxes = MODE_ORDER.map((mode) => {
+      const row = rows.find((item) => item.mode === mode);
+      if (!row) return "gray";
+      return storedResultColor(row.mode, row.status, row.guesses_used, row.correct_count, row.box) ?? "gray";
+    });
     return dayShareText({ puzzleNumber: rows.find((row) => row.puzzle_number !== null)?.puzzle_number ?? null, boxes });
   }
   const mode = parseMode(game);
@@ -70,11 +85,8 @@ async function shareTextFor(playerId: string, guildId: string, game: string, now
     guess: guess.guess,
     feedback: typeof guess.feedback === "string" ? (JSON.parse(guess.feedback) as Feedback) : guess.feedback,
   }));
-  const solved = entries.some((entry) => entry.feedback.correct === true);
-  const result = mode === "shakespeare"
-    ? `${entries.filter((entry) => entry.feedback.correct === true).length}/3`
-    : solved
-      ? `${entries.length}/6`
-      : "X/6";
-  return gameShareText({ mode, puzzleNumber: row.puzzle_number, box: row.box, result, entries });
+  const facts = resultFacts(mode, entries);
+  const box = resultColor(facts.solved, facts.guessCount, mode);
+  const result = resultLabel(mode, { status: facts.solved ? "solved" : "missed", box, points: 0 }, entries) ?? "";
+  return gameShareText({ mode, puzzleNumber: row.puzzle_number, box, result, entries });
 }

@@ -7,6 +7,7 @@ import { json, text } from "../http.ts";
 import { DbNotConfiguredError } from "../errors.ts";
 import { env } from "../env.ts";
 import { formatRows, leaderboard, scoreboard } from "../game/boards.ts";
+import { storedResultColor } from "../game/scoring.ts";
 import { dayIsComplete } from "../game/service.ts";
 import { boxEmoji, MODE_LABEL, MODE_ORDER, parseMode } from "../modes.ts";
 import { addDays, laDateString } from "../time.ts";
@@ -168,12 +169,27 @@ async function commandBody(interaction: Interaction, deploy?: DeployGate): Promi
 async function ownScoreboard(playerId: string, which: "today" | "yesterday"): Promise<string> {
   const today = laDateString(new Date());
   const day = which === "today" ? today : addDays(today, -1);
-  const games = await sql().all<{ mode: string; box: string }>(
-    `SELECT mode, box FROM games WHERE player_id = $1 AND guild_id = '' AND day = $2 AND status IN ('solved', 'missed')`,
+  const games = await sql().all<{
+    mode: string;
+    status: "solved" | "missed";
+    box: string | null;
+    guesses_used: number;
+    correct_count: number;
+  }>(
+    `SELECT mode, status, box,
+            (SELECT count(*)::int FROM guesses q WHERE q.game_id = games.id) AS guesses_used,
+            (SELECT count(*)::int FROM guesses q WHERE q.game_id = games.id AND (q.feedback->>'correct') = 'true') AS correct_count
+     FROM games WHERE player_id = $1 AND guild_id = '' AND day = $2 AND status IN ('solved', 'missed')`,
     [playerId, day],
   );
   if (games.length === 0) return "You haven't finished a game that day.";
-  const boxes = MODE_ORDER.map((mode) => boxEmoji(games.find((game) => game.mode === mode)?.box ?? "gray")).join("");
+  const boxes = MODE_ORDER.map((mode) => {
+    const game = games.find((item) => item.mode === mode);
+    if (!game) return boxEmoji("gray");
+    const parsed = parseMode(game.mode);
+    if (!parsed) return boxEmoji(game.box ?? "gray");
+    return boxEmoji(storedResultColor(parsed, game.status, game.guesses_used, game.correct_count, game.box) ?? "gray");
+  }).join("");
   return `Your row · ${day}\n${boxes}`;
 }
 

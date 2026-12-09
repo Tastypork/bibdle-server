@@ -2,6 +2,7 @@ import { playerLabel } from "../auth/names.ts";
 import { sql } from "../db.ts";
 import { boxEmoji, MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import { addDays, laDateString, pacificMonth, pacificWeek } from "../time.ts";
+import { storedResultColor } from "./scoring.ts";
 import { dailyStreak, type FinishedDay } from "./streaks.ts";
 
 export type PublicPlayer = {
@@ -29,6 +30,8 @@ type StoredGame = {
   status: "solved" | "missed";
   box: string;
   points: number;
+  guesses_used: number;
+  correct_count: number;
 };
 type OpenGame = { player_id: string; day: string; mode: Mode };
 
@@ -76,13 +79,17 @@ async function loadGuild(guildId: string) {
       inGuild: true,
     }),
   }));
-  const games = await sql().all<StoredGame>(
-    `SELECT g.player_id, g.day::text AS day, g.mode, g.status, g.box, g.points
-     FROM games g
-     JOIN memberships m ON m.player_id = g.player_id AND m.guild_id = g.guild_id AND m.active = true
-     WHERE g.guild_id = $1 AND g.status IN ('solved', 'missed')`,
-    [guildId],
-  );
+  const games = (
+    await sql().all<StoredGame>(
+      `SELECT g.player_id, g.day::text AS day, g.mode, g.status, g.box, g.points,
+              (SELECT count(*)::int FROM guesses q WHERE q.game_id = g.id) AS guesses_used,
+              (SELECT count(*)::int FROM guesses q WHERE q.game_id = g.id AND (q.feedback->>'correct') = 'true') AS correct_count
+       FROM games g
+       JOIN memberships m ON m.player_id = g.player_id AND m.guild_id = g.guild_id AND m.active = true
+       WHERE g.guild_id = $1 AND g.status IN ('solved', 'missed')`,
+      [guildId],
+    )
+  ).map(paintStored);
   const open = await sql().all<OpenGame>(
     `SELECT g.player_id, g.day::text AS day, g.mode
      FROM games g
@@ -91,6 +98,11 @@ async function loadGuild(guildId: string) {
     [guildId],
   );
   return { members, games, open };
+}
+
+function paintStored(game: StoredGame): StoredGame {
+  const box = storedResultColor(game.mode, game.status, game.guesses_used, game.correct_count, game.box);
+  return box ? { ...game, box } : game;
 }
 
 function gamesFor(member: Member, games: StoredGame[]): StoredGame[] {
@@ -195,12 +207,16 @@ export async function windowBoard(guildId: string, playerIds: readonly string[],
     [guildId, unique],
   );
   const byId = new Map(people.map((person) => [person.player_id, person]));
-  const games = await sql().all<StoredGame>(
-    `SELECT player_id, day::text AS day, mode, status, box, points
-     FROM games
-     WHERE guild_id = $1 AND player_id = ANY($2::uuid[]) AND status IN ('solved', 'missed')`,
-    [guildId, unique],
-  );
+  const games = (
+    await sql().all<StoredGame>(
+      `SELECT player_id, day::text AS day, mode, status, box, points,
+              (SELECT count(*)::int FROM guesses q WHERE q.game_id = games.id) AS guesses_used,
+              (SELECT count(*)::int FROM guesses q WHERE q.game_id = games.id AND (q.feedback->>'correct') = 'true') AS correct_count
+       FROM games
+       WHERE guild_id = $1 AND player_id = ANY($2::uuid[]) AND status IN ('solved', 'missed')`,
+      [guildId, unique],
+    )
+  ).map(paintStored);
   const open = await sql().all<OpenGame>(
     `SELECT player_id, day::text AS day, mode
      FROM games
