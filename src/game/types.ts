@@ -13,10 +13,14 @@ export type ClassicPayload = {
   kind: "classic";
   characterId: string;
   name: string;
+  /** Server-only. The name the letter mask and reveal use. */
+  displayName?: string;
   firstLetter: string;
   description: string;
   reference?: string;
   traits: ClassicTraits;
+  /** The one trivia line for this puzzle. Absent when the puzzle has none. */
+  trivia?: string;
 };
 
 export type QuotePayload = {
@@ -27,6 +31,8 @@ export type QuotePayload = {
   firstLetter: string;
   speakerId: string;
   speakerName: string;
+  /** Server-only display name. The first-letter hint and reveal use it. */
+  displayName?: string;
   ref: string;
 };
 
@@ -82,7 +88,7 @@ export type Feedback =
   | { type: "scripture-or-shakespeare"; correct: boolean; source: "scripture" | "shakespeare" };
 
 export type Prompt =
-  | { type: "none" }
+  | { type: "classic"; text: "Name the character"; trivia?: string }
   | { type: "text"; text: string }
   | { type: "emoji"; emoji: string[] }
   | { type: "passage"; text: string; round: number; total: number };
@@ -139,7 +145,7 @@ export type GameView = {
   status: GameStatus;
   outcome?: "solved" | "missed";
   result?: string;
-  prompt: unknown;
+  prompt: Prompt;
   hints_unlocked: Hint[];
   entries: Entry[];
   max_guesses: number;

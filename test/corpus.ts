@@ -12,6 +12,8 @@ const SHAKESPEARE = `FAKE PROJECT GUTENBERG 100\n${BARD}\nEND FIXTURE\n`;
 
 export const ANSWER_ID = "zedek-1";
 export const ANSWER_NAME = "Zedek Fixture";
+export const ANSWER_TRIVIA = "SYNTH-TRIVIA carried a blue lantern across the yard.";
+export const SEED_TRIVIA = "SYNTH-TRIVIA kept count of round stones in a jar.";
 
 type Person = {
   id: string;
@@ -88,6 +90,7 @@ function classicPuzzle(id: string, person: Person, practiceSeed: boolean) {
     },
     description: "FAKE-DESCRIPTION-SENTINEL",
     hint: "FAKE hint that names nobody",
+    ...(person.id === ANSWER_ID ? { trivia: ANSWER_TRIVIA } : person.id === "seedra-1" ? { trivia: SEED_TRIVIA } : {}),
     practice_seed: practiceSeed,
     source_batch: "fake-m1",
   };

@@ -60,5 +60,5 @@ export function dayShareText(input: {
   boxes: Array<string | null>;
 }): string {
   const row = MODE_ORDER.map((_, index) => boxEmoji(input.boxes[index] ?? "gray")).join("");
-  return `Bibdle #${input.puzzleNumber ?? "?"}\n${row}\nClassic · Quote · Emoji · Verse · S/S\n${LINK}`;
+  return `Bibdle #${input.puzzleNumber ?? "?"}\n${row}\nClassic · Quote · Emoji · Verse · Scripture or Shakespeare\n${LINK}`;
 }

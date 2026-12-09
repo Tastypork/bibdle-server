@@ -14,6 +14,10 @@ function codeFor(problem: string): string {
   if (problem.includes("Duplicate puzzle ids")) return "duplicate_id";
   if (problem.includes("Duplicate schedule date")) return "duplicate_date";
   if (problem.includes("under the minimum")) return "horizon";
+  if (problem.includes("trivia names the answer")) return "trivia_name";
+  if (problem.includes("trivia must")) return "trivia";
+  if (problem.includes("trivia")) return "trivia";
+  if (problem.includes("quote speaker shares the book name")) return "quote_pool";
   return "other";
 }
 

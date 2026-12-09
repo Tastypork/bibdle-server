@@ -1,8 +1,8 @@
-# Bibdle API contract v0.4
+# Bibdle API contract v0.5
 
 The Activity and the web practice app call this API on the same origin. bibdle-web proxies `/api/*` to bibdle-server. Responses are JSON unless a route says otherwise.
 
-Points are never returned. Answers, references, and the first-letter hint are returned only when the rules allow: the hint after the fourth wrong Classic guess, and `reveal` only once that game is finished. `portrait_url` is inside that reveal, and only when the finished answer has a portrait.
+Points are never returned. Answers and references are returned only in `reveal`, and only once that game is finished. Classic letter masks and Quote hints are returned only at the guesses the rules unlock. `portrait_url` is inside that reveal, and only when the finished answer has a portrait.
 
 ## Errors
 
@@ -77,12 +77,36 @@ With no `guild_id` (a DM launch), the game is stored for the player and counts t
 
 | type | Used by | Fields |
 | --- | --- | --- |
-| `none` | Classic | none |
+| `classic` | Classic | `text` is always `Name the character`. `trivia` is the one line chosen for this puzzle. The field is omitted when the puzzle has no line. |
 | `text` | Quote, Verse | `text` |
 | `emoji` | Emoji | `emoji`: the strings revealed so far |
 | `passage` | Scripture or Shakespeare | `text`, `round` (1-based), `total` (3) |
 
-Practice guess responses include the updated `prompt` and `box` (`null` until the practice game ends).
+Practice guess responses include the updated `prompt` and `box` (`null` until the practice game ends). `prompt.trivia` is that same one line, or it is omitted.
+
+## Hints
+
+`hints_unlocked` is an array of `{ "id", "value" }`. A hint is absent until the rule unlocks it. A correct guess does not unlock a later hint.
+
+Classic uses one object, id `letters`. `value` is the display name with each unrevealed letter replaced by `_`. Spaces and punctuation stay where they are. The last letter is always `_`.
+
+| When | What `value` gains |
+| --- | --- |
+| Guess 1 was wrong | the first eligible letter |
+| Guess 3 was wrong | the next eligible letter |
+| Guess 4 was wrong | the next eligible letter |
+
+If fewer than three letters are eligible, a later unlock leaves `value` unchanged.
+
+Quote, in this order:
+
+| id | When | `value` |
+| --- | --- | --- |
+| `first_letter` | Guess 1 was wrong | the speaker's first letter |
+| `book` | Guess 3 was wrong | the book |
+| `chapter` | Guess 4 was wrong | the chapter, as a string |
+
+Emoji and Verse hints are unchanged.
 
 ## Feedback
 
@@ -132,7 +156,7 @@ Scripture or Shakespeare: `{ "type": "scripture-or-shakespeare", "correct": true
 }
 ```
 
-`answer` is the character, the book, or the round sources. `reference` is the KJV reference, the event reference, or the round attributions. `description` and `character_id` are set for character reveals. `emoji` is set for Emoji. `rounds` is set for Scripture or Shakespeare. `portrait_url` is `/api/game/<game>/portrait` for a daily game. For practice it is `/api/practice/<game>/portrait?practice_id=<grant>`. The grant is not the `practice_id` from `/next`. Omitted fields are left out.
+`answer` is the character's display name, the book, or the round sources. For Classic and Quote that is the name the player was identifying, including a display name that differs from the census id. `reference` is the KJV reference, the event reference, or the round attributions. `description` and `character_id` are set for character reveals. `emoji` is set for Emoji. `rounds` is set for Scripture or Shakespeare. `portrait_url` is `/api/game/<game>/portrait` for a daily game. For practice it is `/api/practice/<game>/portrait?practice_id=<grant>`. The grant is not the `practice_id` from `/next`. Omitted fields are left out.
 
 ## Portraits
 
@@ -170,7 +194,7 @@ Both return:
   "game": "classic",
   "puzzle_number": 12,
   "status": "in_progress",
-  "prompt": { "type": "none" },
+  "prompt": { "type": "classic", "text": "Name the character", "trivia": "One line about the answer." },
   "hints_unlocked": [],
   "entries": [],
   "max_guesses": 6,

@@ -6,6 +6,7 @@ import { ensureImported } from "../content/import.ts";
 import { MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import { laDateString, laHour } from "../time.ts";
 import { scoreGame } from "./scoring.ts";
+import { characterDisplayName } from "./names.ts";
 import { asPayload } from "./service.ts";
 import type { Entry, Feedback, PuzzlePayload } from "./types.ts";
 import { formatRows, scoreboard, serverStreak } from "./boards.ts";
@@ -163,8 +164,12 @@ async function answerLines(day: string): Promise<string[]> {
 }
 
 function answerText(payload: PuzzlePayload): string {
-  if (payload.kind === "classic" || payload.kind === "emoji") return payload.name;
-  if (payload.kind === "quote") return `${payload.speakerName} (${payload.ref})`;
+  if (payload.kind === "classic") return payload.displayName?.trim() || characterDisplayName(payload.characterId, payload.name);
+  if (payload.kind === "emoji") return payload.name;
+  if (payload.kind === "quote") {
+    const name = payload.displayName?.trim() || characterDisplayName(payload.speakerId, payload.speakerName);
+    return `${name} (${payload.ref})`;
+  }
   if (payload.kind === "verse") return payload.ref;
   return payload.rounds.map((round) => `${round.source === "scripture" ? round.attribution : round.attribution}`).join(" · ");
 }
