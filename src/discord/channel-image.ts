@@ -425,11 +425,12 @@ function fontBytes(): Uint8Array {
 }
 
 function wasmPaths(): string[] {
-  const paths: string[] = [];
+  const relative = join("assets", "resvg", "resvg.wasm");
+  const paths = [...walkUp(here, relative), ...assetRoots().map((root) => join(root, relative))];
   try {
     paths.push(createRequire(import.meta.url).resolve("@resvg/resvg-wasm/index_bg.wasm"));
   } catch {
-    // The function bundle keeps this package external and resolves it from node_modules.
+    // The published function includes assets/resvg/resvg.wasm. The package copy is a local fallback.
   }
   for (const root of assetRoots()) {
     paths.push(join(root, "node_modules/@resvg/resvg-wasm/index_bg.wasm"));

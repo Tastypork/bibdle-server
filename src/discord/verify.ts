@@ -1,8 +1,5 @@
-import { createRequire } from "node:module";
+import nacl from "tweetnacl";
 import { env } from "../env.ts";
-
-const require = createRequire(import.meta.url);
-const nacl = require("tweetnacl") as typeof import("tweetnacl");
 
 function hexToBytes(hex: string): Uint8Array | undefined {
   if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return undefined;

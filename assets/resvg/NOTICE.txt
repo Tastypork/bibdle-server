@@ -1,0 +1,3 @@
+resvg.wasm is the WebAssembly build shipped by @resvg/resvg-wasm (resvg-js).
+It is licensed under the Mozilla Public License 2.0.
+https://github.com/yisibl/resvg-js
