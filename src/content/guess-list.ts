@@ -12,10 +12,6 @@ export type GuessCharacter = {
 
 const ALLOWED = new Set(["id", "name", "same_name_label", "aliases", "testament"]);
 
-export function normalizeAlias(value: string): string {
-  return value.toLowerCase().replace(/\./g, "").replace(/\s+/g, " ").trim();
-}
-
 /** Shared-name groups: lowercase letters and digits only. */
 export function normalizeSharedKey(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -28,25 +24,6 @@ export type GuessSource = {
   sameNameLabel: string | null;
   testament: string | null;
 };
-
-function withDivine(entries: GuessSource[]): GuessSource[] {
-  const next = [...entries];
-  const has = (id: string, name: string) =>
-    next.some((entry) => entry.id === id || normalizeAlias(entry.name) === normalizeAlias(name));
-  if (!has("god", "God")) {
-    next.push({ id: "god", name: "God", aliases: [], sameNameLabel: null, testament: "Old" });
-  }
-  if (!has("holy-ghost", "Holy Ghost")) {
-    next.push({
-      id: "holy-ghost",
-      name: "Holy Ghost",
-      aliases: ["Holy Spirit"],
-      sameNameLabel: null,
-      testament: "New",
-    });
-  }
-  return next;
-}
 
 export function sharedAliasProblems(entries: GuessCharacter[]): string[] {
   const owners = new Map<string, Set<string>>();
@@ -86,7 +63,7 @@ export function sharedAliasProblems(entries: GuessCharacter[]): string[] {
 
 export function buildCharacterGuessList(sources: GuessSource[]): GuessCharacter[] {
   const list: GuessCharacter[] = [];
-  for (const source of withDivine(sources)) {
+  for (const source of sources) {
     if (!source.testament) {
       throw new ContentError([`${source.id} is missing a testament for the guess list`]);
     }

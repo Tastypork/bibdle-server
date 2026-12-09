@@ -66,6 +66,17 @@ describe("content validation", () => {
     );
   });
 
+  it("requires scheduled character answers to be in the pool", () => {
+    const fixture = buildCorpus({ ahead: 8 });
+    assert.throws(
+      () => validateContent(fixture.files, { today: fixture.today, minDays: 0, requirePool: true }),
+      (error) => error instanceof ContentError && /outside the character pool/.test(error.message) && !/Zedek|Nilo|Rim/.test(error.message),
+    );
+    const pooled = buildCorpus({ poolAnswers: true, ahead: 8 });
+    const result = validateContent(pooled.files, { today: pooled.today, minDays: 0, requirePool: true });
+    assert.equal(result.puzzles.some((puzzle) => puzzle.payload.kind === "classic"), true);
+  });
+
   it("checks quote and verse text against the referenced verse range", () => {
     const { today, files } = buildCorpus();
     const quote = files.find((file) => file.mode === "quote");
@@ -108,7 +119,7 @@ describe("age round trip", () => {
     process.env.BIBDLE_PUZZLE_KEY = identity;
     process.env.BIBDLE_SCHEDULE_MIN_DAYS = "30";
     try {
-      await importDirectory(dir);
+      await importDirectory(dir, { requirePool: false });
     } finally {
       delete process.env.BIBDLE_PUZZLE_KEY;
       delete process.env.BIBDLE_SCHEDULE_MIN_DAYS;
@@ -186,7 +197,7 @@ describe("age round trip", () => {
 
 it("prints validate:plain codes without passage text", async () => {
   const valid = await mkdtemp(path.join(tmpdir(), "bibdle-plain-"));
-  await writePlainTree(valid, buildCorpus().files);
+  await writePlainTree(valid, buildCorpus({ poolAnswers: true }).files);
   const ok = spawnSync(process.execPath, ["--import", "tsx", "scripts/validate-plain.ts", valid], { encoding: "utf8" });
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(ok.stdout.includes(VERSE), false);
@@ -281,9 +292,9 @@ describe("multi-batch merge", () => {
     process.env.BIBDLE_PUZZLE_KEY = identity;
     process.env.BIBDLE_SCHEDULE_MIN_DAYS = "0";
     try {
-      await importDirectory(root);
+      await importDirectory(root, { requirePool: false });
       const once = await sql().one<{ count: number }>("SELECT count(*)::int AS count FROM puzzles");
-      await importDirectory(root);
+      await importDirectory(root, { requirePool: false });
       const twice = await sql().one<{ count: number }>("SELECT count(*)::int AS count FROM puzzles");
       assert.equal(Number(once?.count), result.puzzles.length);
       assert.equal(Number(twice?.count), Number(once?.count));

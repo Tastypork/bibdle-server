@@ -188,7 +188,7 @@ Guess caps are 6, except Scripture or Shakespeare which has 3 rounds. Guesses ar
 
 `GET /api/guess-list/:hash` returns the list with `Cache-Control: public, max-age=31536000, immutable`.
 
-Character entries: `{ "id", "name", "same_name_label"?, "aliases", "testament" }`. `same_name_label` is omitted when there is no label. Book entries: `{ "id", "name", "aliases", "testament", "section", "chapters", "order" }`.
+Character entries: `{ "id", "name", "aliases", "testament" }`. There are 123. `name` is the display name and is unique: `joseph` is `Joseph`, `joseph-of-nazareth` is `Joseph the Carpenter`, and `joseph-of-arimathea` is `Joseph of Arimathea`. `same_name_label` is not sent. `aliases` stay on the entry for matching records and are not shown. The list has no traits, prominence, or answer flags. God and the Holy Ghost are not on it. Book entries: `{ "id", "name", "aliases", "testament", "section", "chapters", "order" }`.
 
 ## Practice
 

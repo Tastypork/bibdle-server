@@ -232,12 +232,31 @@ describe("guess list delivery", () => {
     const file = await api("GET", characters.url);
     assert.equal(file.headers.get("cache-control"), "public, max-age=31536000, immutable");
     const entries = file.json as unknown as Array<Record<string, unknown>>;
-    assert.ok(entries.some((entry) => entry.id === "god"));
-    assert.ok(entries.some((entry) => entry.id === ANSWER_ID));
+    assert.equal(entries.length, 123);
+    assert.equal(entries.some((entry) => entry.id === "god" || entry.id === "holy-ghost" || entry.id === ANSWER_ID), false);
+    assert.equal(entries.find((entry) => entry.id === "joseph")?.name, "Joseph");
+    assert.equal(entries.find((entry) => entry.id === "joseph-of-nazareth")?.name, "Joseph the Carpenter");
+    assert.equal(entries.find((entry) => entry.id === "joseph-of-arimathea")?.name, "Joseph of Arimathea");
     for (const entry of entries) {
+      assert.equal("same_name_label" in entry, false);
       assert.equal("prominence" in entry, false);
       assert.equal("practice_seed" in entry, false);
       assert.equal("traits" in entry, false);
+      assert.deepEqual(Object.keys(entry).sort(), ["aliases", "id", "name", "testament"]);
     }
+  });
+
+  it("accepts a pool id that is not in the census", async () => {
+    await loadCorpus();
+    const { token } = await signIn();
+    const guess = await api("POST", "/api/game/classic/guess", {
+      token,
+      guild: "111",
+      body: { index: 0, guess_id: "moses" },
+    });
+    assert.equal(guess.status, 200, guess.text);
+    const traits = (guess.json?.entries as Array<{ feedback: { traits: Record<string, { not_stated?: boolean }> } }>)[0].feedback.traits;
+    assert.equal(traits.people?.not_stated, true);
+    assert.equal(guess.text.includes(ANSWER_NAME), false);
   });
 });

@@ -1,7 +1,8 @@
 import { newSession, readToken, type SessionClaims } from "../auth/tokens.ts";
 import { ensureMembership, markHelpSeen, noteLaunch, upsertPlayer, type PlayerRow } from "../auth/players.ts";
 import { bookGuessList } from "../content/books.ts";
-import { buildCharacterGuessList, contentHashOf, type GuessSource } from "../content/guess-list.ts";
+import { publicCharacterGuessList } from "../content/character-pool.ts";
+import { contentHashOf } from "../content/guess-list.ts";
 import { ensureImported } from "../content/import.ts";
 import { ensureCommandsRegistered } from "../discord/register.ts";
 import { databaseUrl, postgresConfig, sql } from "../db.ts";
@@ -254,19 +255,8 @@ async function postGuess(request: Request, game: string, context: RequestContext
   return json(submitted.view);
 }
 
-async function lists() {
-  const rows = await sql().all<GuessSource & { same_name_label: string | null }>(
-    `SELECT id, name, aliases, same_name_label, testament FROM characters`,
-  );
-  const characters = buildCharacterGuessList(
-    rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      aliases: row.aliases ?? [],
-      sameNameLabel: row.same_name_label,
-      testament: row.testament,
-    })),
-  );
+function lists() {
+  const characters = publicCharacterGuessList();
   const books = bookGuessList();
   return { characters, books, characterHash: contentHashOf(characters), bookHash: contentHashOf(books) };
 }

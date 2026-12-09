@@ -4,6 +4,7 @@ import { practiceToken, readToken } from "../auth/tokens.ts";
 import { maxGuesses, type Mode } from "../modes.ts";
 import { laDateString } from "../time.ts";
 import { applyGuess, presentGame } from "./engine.ts";
+import { loadRoster, personKey, traitMap } from "./roster.ts";
 import { withPortrait } from "../portraits.ts";
 import { asPayload } from "./service.ts";
 import type { Entry, PuzzlePayload } from "./types.ts";
@@ -24,38 +25,6 @@ function normalizeGuess(value: unknown): string {
     if (typeof guess === "string") return guess.trim();
   }
   return "";
-}
-
-async function traits(ids: string[]) {
-  const unique = [...new Set(ids.filter(Boolean))];
-  if (unique.length === 0) return new Map();
-  const rows = await sql().all<{
-    id: string;
-    testament: string | null;
-    first_book: string | null;
-    roles: string[] | null;
-    tribe_or_nation: string | null;
-    era: string | null;
-    gender: string | null;
-  }>(
-    `SELECT id, testament, first_book, roles, tribe_or_nation, era, gender
-     FROM characters WHERE id = ANY($1::text[])`,
-    [unique],
-  );
-  return new Map(
-    rows.map((row) => [
-      row.id,
-      {
-        id: row.id,
-        testament: row.testament,
-        firstBook: row.first_book,
-        roles: row.roles,
-        tribe: row.tribe_or_nation,
-        era: row.era,
-        gender: row.gender,
-      },
-    ]),
-  );
 }
 
 export async function eligibleIds(mode: Mode, today: string): Promise<Array<{ id: string; day: string | null; practice_seed: boolean }>> {
@@ -118,15 +87,18 @@ export async function practiceGuess(mode: Mode, practiceId: string, prior: unkno
   const payload = asPayload(row.payload);
   const guesses = prior.map(normalizeGuess);
   const next = normalizeGuess(guess);
-  const characters = await traits([...guesses, next]);
+  const characterGame = mode === "classic" || mode === "quote" || mode === "emoji";
+  const roster = characterGame ? await loadRoster(sql()) : [];
+  const characters = characterGame ? traitMap(roster, [...guesses, next]) : new Map();
+  const key = characterGame ? personKey(roster) : undefined;
   const entries: Entry[] = [];
   for (const item of guesses) {
-    const applied = applyGuess(payload, entries, item, characters);
+    const applied = applyGuess(payload, entries, item, characters, key);
     if (!applied.ok) throw new ApiError(applied.code === "game_finished" ? 409 : 400, applied.code, applied.message);
     entries.push(applied.entry);
     if (applied.finished) throw new ApiError(409, "game_finished", "This game is already finished.");
   }
-  const applied = applyGuess(payload, entries, next, characters);
+  const applied = applyGuess(payload, entries, next, characters, key);
   if (!applied.ok) throw new ApiError(applied.code === "game_finished" ? 409 : 400, applied.code, applied.message);
   entries.push(applied.entry);
   const view = await withPortrait(presentGame({ mode, payload, entries, puzzleNumber: null }), {

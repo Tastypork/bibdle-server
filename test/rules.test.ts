@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { characterScheduleProblems, playerFacingName, poolCharacterFor, publicCharacterGuessList } from "../src/content/character-pool.ts";
 import { buildCharacterGuessList } from "../src/content/guess-list.ts";
+import { personKey, traitMap, type RosterRow } from "../src/game/roster.ts";
 import { ContentError } from "../src/errors.ts";
 import { classicTiles, verseTile } from "../src/game/feedback.ts";
 import { applyGuess, hintsFor, presentGame } from "../src/game/engine.ts";
@@ -234,7 +236,7 @@ describe("guess list", () => {
     );
   });
 
-  it("keeps only public fields", () => {
+  it("keeps census labels off the shipped fields except same_name_label", () => {
     const list = buildCharacterGuessList([
       { id: "a", name: "Ada", aliases: ["Adah"], sameNameLabel: "Ada, the elder", testament: "Old" },
       { id: "b", name: "Ada", aliases: ["Adah"], sameNameLabel: "Ada, the younger", testament: "New" },
@@ -242,9 +244,7 @@ describe("guess list", () => {
     const labeled = list.find((entry) => entry.id === "a");
     assert.equal(labeled?.same_name_label, "Ada, the elder");
     assert.equal(labeled !== undefined && "label" in labeled, false);
-    const unlabeled = list.find((entry) => entry.id === "god");
-    assert.equal(unlabeled !== undefined && "same_name_label" in unlabeled, false);
-    assert.equal(unlabeled !== undefined && "label" in unlabeled, false);
+    assert.equal(list.some((entry) => entry.id === "god" || entry.id === "holy-ghost"), false);
     for (const entry of list) {
       assert.equal("label" in entry, false);
       assert.deepEqual(
@@ -252,6 +252,124 @@ describe("guess list", () => {
         [],
       );
     }
+  });
+});
+
+describe("character pool", () => {
+  it("ships 123 display names and no traits", () => {
+    const list = publicCharacterGuessList();
+    assert.equal(list.length, 123);
+    assert.equal(list.find((entry) => entry.id === "joseph")?.name, "Joseph");
+    assert.equal(list.find((entry) => entry.id === "joseph-of-nazareth")?.name, "Joseph the Carpenter");
+    assert.equal(list.find((entry) => entry.id === "joseph-of-arimathea")?.name, "Joseph of Arimathea");
+    assert.equal(new Set(list.map((entry) => entry.name)).size, 123);
+    assert.equal(list.some((entry) => entry.id === "god" || entry.id === "holy-ghost"), false);
+    for (const entry of list) {
+      assert.deepEqual(Object.keys(entry).sort(), ["aliases", "id", "name", "testament"]);
+      assert.equal("same_name_label" in entry, false);
+    }
+  });
+
+  it("maps census ids and spellings onto one pool person", () => {
+    assert.equal(poolCharacterFor({ id: "elisabeth-1", name: "Elisabeth", aliases: [] })?.id, "elizabeth");
+    assert.equal(poolCharacterFor({ id: "zacharias-1", name: "Zacharias", aliases: [] })?.id, "zechariah-priest");
+    assert.equal(poolCharacterFor({ id: "john-3", name: "John the Apostle", aliases: [] })?.id, "john-apostle");
+    assert.equal(poolCharacterFor({ id: "philip-2", name: "Philip the Apostle", aliases: [] })?.id, "philip");
+    assert.equal(poolCharacterFor({ id: "philip-evangelist", name: "Philip the Evangelist", aliases: [] })?.id, "philip-evangelist");
+    assert.equal(poolCharacterFor({ id: "john-9", name: "John the Baptist", aliases: [] })?.id, "john-the-baptist");
+    assert.equal(poolCharacterFor({ id: "john-1", name: "John", aliases: [] }), undefined);
+    assert.equal(poolCharacterFor({ id: "saul-1", name: "Saul", aliases: [] })?.id, "saul-king");
+    assert.equal(poolCharacterFor({ id: "paul-1", name: "Saul of Tarsus", aliases: [] })?.id, "paul");
+    assert.equal(poolCharacterFor({ id: "joseph-1", name: "Joseph", aliases: [] })?.id, "joseph");
+    assert.equal(
+      poolCharacterFor({ id: "joseph-4", name: "Joseph", aliases: [], label: "of Nazareth" })?.id,
+      "joseph-of-nazareth",
+    );
+    assert.equal(poolCharacterFor({ id: "joseph", name: "Joseph", aliases: [] })?.id, "joseph");
+    assert.equal(poolCharacterFor({ id: "joseph-of-nazareth", name: "Joseph", aliases: [] })?.id, "joseph-of-nazareth");
+    assert.equal(playerFacingName("joseph-of-nazareth", "Joseph"), "Joseph the Carpenter");
+    assert.equal(playerFacingName("elisabeth-1", "Elisabeth"), "Elizabeth");
+    assert.equal(playerFacingName("zedek-1", "Zedek Fixture"), "Zedek Fixture");
+  });
+
+  it("keeps the 7-day gap, separates the same day, and cycles Classic", () => {
+    const moses = { id: "moses", name: "Moses", aliases: [] as string[] };
+    const gap = characterScheduleProblems(
+      [
+        { puzzleId: "c1", mode: "classic", day: "2026-01-01", identity: moses },
+        { puzzleId: "c2", mode: "classic", day: "2026-01-08", identity: moses },
+      ],
+      { requirePool: true, eligibleClassic: new Set(["moses"]) },
+    );
+    assert.deepEqual(gap, []);
+    const close = characterScheduleProblems(
+      [
+        { puzzleId: "c1", mode: "classic", day: "2026-01-01", identity: moses },
+        { puzzleId: "c2", mode: "classic", day: "2026-01-07", identity: { id: "moses-1", name: "Moses", aliases: [] } },
+      ],
+      { requirePool: true, eligibleClassic: new Set(["moses"]) },
+    );
+    assert.equal(close.some((problem) => problem.startsWith("c2") && problem.includes("within 7 days")), true);
+    const shared = characterScheduleProblems(
+      [
+        { puzzleId: "c1", mode: "classic", day: "2026-01-01", identity: moses },
+        { puzzleId: "q1", mode: "quote", day: "2026-01-01", identity: { id: "moses-1", name: "Moses", aliases: [] } },
+      ],
+      { requirePool: true, eligibleClassic: new Set(["moses"]) },
+    );
+    assert.equal(shared.some((problem) => problem.includes("shares a character")), true);
+    const early = characterScheduleProblems(
+      [
+        { puzzleId: "c1", mode: "classic", day: "2026-01-01", identity: moses },
+        { puzzleId: "c2", mode: "classic", day: "2026-01-09", identity: moses },
+      ],
+      { requirePool: true, eligibleClassic: new Set(["moses", "aaron"]) },
+    );
+    assert.equal(early.some((problem) => problem.includes("classic cycle")), true);
+    const outside = characterScheduleProblems(
+      [{ puzzleId: "c1", mode: "classic", day: "2026-01-01", identity: { id: "zedek-1", name: "Zedek Fixture", aliases: [] } }],
+      { requirePool: true },
+    );
+    assert.equal(outside.some((problem) => problem.includes("outside the character pool")), true);
+    assert.equal(outside.some((problem) => problem.includes("Zedek")), false);
+  });
+
+  it("treats a pool id and a census id as the same guess", () => {
+    const roster: RosterRow[] = [
+      {
+        id: "elisabeth-1",
+        name: "Elisabeth",
+        aliases: [],
+        label: null,
+        testament: "New",
+        firstBook: "Luke",
+        roles: ["Mother"],
+        tribe: "Levi",
+        era: "Life of Jesus",
+        gender: "Female",
+      },
+    ];
+    const traits = traitMap(roster, ["elizabeth"]);
+    assert.equal(traits.get("elizabeth")?.firstBook, "Luke");
+    const key = personKey(roster);
+    assert.equal(key("elizabeth"), "elizabeth");
+    assert.equal(key("elisabeth-1"), "elizabeth");
+    const payload: ClassicPayload = {
+      kind: "classic",
+      characterId: "elisabeth-1",
+      name: "Elisabeth",
+      firstLetter: "E",
+      description: "sentinel",
+      traits: answer,
+    };
+    const applied = applyGuess(payload, [], "elizabeth", traits, key);
+    assert.equal(applied.ok, true);
+    if (!applied.ok) return;
+    assert.equal(applied.entry.feedback.correct, true);
+    const done = presentGame({ mode: "classic", payload, entries: [applied.entry], puzzleNumber: 1 });
+    assert.equal(done.reveal?.answer, "Elizabeth");
+    const again = applyGuess(payload, [applied.entry], "elisabeth-1", traits, key);
+    assert.equal(again.ok, false);
   });
 });
 

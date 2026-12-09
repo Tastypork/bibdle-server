@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { practiceToken, readToken } from "../src/auth/tokens.ts";
 import { sql } from "../src/db.ts";
-import { addDays } from "../src/time.ts";
+import { addDays, laDateString } from "../src/time.ts";
 import { decryptAge, encryptAge, generateAgeIdentity } from "../src/content/age.ts";
 import { handleRequest } from "../src/api/router.ts";
 import {
@@ -300,15 +300,30 @@ describe("reveal portraits", () => {
 
   it("finished quote and emoji reveals include portrait_url and verse does not", async () => {
     await loadCorpus();
-    await seed(ANSWER_ID);
+    const today = laDateString(new Date());
+    const quotePuzzle = await sql().one<{ payload: { speakerId?: string } | string }>(
+      `SELECT payload FROM puzzles WHERE mode = 'quote' AND day = $1`,
+      [today],
+    );
+    const emojiPuzzle = await sql().one<{ payload: { characterId?: string } | string }>(
+      `SELECT payload FROM puzzles WHERE mode = 'emoji' AND day = $1`,
+      [today],
+    );
+    const quotePayload = typeof quotePuzzle?.payload === "string" ? JSON.parse(quotePuzzle.payload) : quotePuzzle?.payload;
+    const emojiPayload = typeof emojiPuzzle?.payload === "string" ? JSON.parse(emojiPuzzle.payload) : emojiPuzzle?.payload;
+    const quoteId = quotePayload?.speakerId;
+    const emojiId = emojiPayload?.characterId;
+    if (!quoteId || !emojiId) throw new Error("today is missing a character answer");
+    await seed(quoteId);
+    await seed(emojiId);
     const { token } = await signIn();
-    const quote = await play(token, "quote", 0, ANSWER_ID);
+    const quote = await play(token, "quote", 0, quoteId);
     assert.equal((quote.json?.reveal as { portrait_url?: string }).portrait_url, "/api/game/quote/portrait");
     const quoteImage = await fetchBytes("/api/game/quote/portrait", token);
     assert.equal(quoteImage.status, 200);
     assert.equal(header(quoteImage, "content-type"), "image/webp");
     assert.equal(header(quoteImage, "cache-control"), "private, no-store");
-    const emoji = await play(token, "emoji", 0, ANSWER_ID);
+    const emoji = await play(token, "emoji", 0, emojiId);
     assert.equal((emoji.json?.reveal as { portrait_url?: string }).portrait_url, "/api/game/emoji/portrait");
     const verse = await play(token, "verse", 0, "genesis");
     assert.equal(verse.json?.status, "finished");
