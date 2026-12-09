@@ -11,6 +11,15 @@ export function firstLetterOf(name: string): string {
 }
 
 /**
+ * The first `count` letters of a name and nothing else, so the hint does not give away the
+ * name's length. The last letter is never revealed.
+ */
+export function leadingLetters(name: string, count: number): string {
+  const letters = [...name].filter(isLetter);
+  return letters.slice(0, Math.min(Math.max(0, count), letters.length - 1)).join("");
+}
+
+/**
  * Display name with unrevealed letters replaced by `_`.
  * Spaces and punctuation stay. The last letter is never revealed.
  * `revealCount` counts eligible letters from the left. Extra counts add nothing.

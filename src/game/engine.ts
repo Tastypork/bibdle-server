@@ -2,7 +2,7 @@ import { bookById } from "../content/books.ts";
 import { playerFacingName, poolById } from "../content/character-pool.ts";
 import { maxGuesses, publicMode, type Mode } from "../modes.ts";
 import { classicTiles, verseTile } from "./feedback.ts";
-import { firstLetterOf, letterMask } from "./letters.ts";
+import { firstLetterOf, leadingLetters } from "./letters.ts";
 import { resultLabel, scoreGame } from "./scoring.ts";
 import type {
   ClassicPayload,
@@ -164,9 +164,10 @@ function quoteShown(payload: QuotePayload): string {
 export function hintsFor(payload: PuzzlePayload, entries: Entry[]): Hint[] {
   const wrong = wrongCount(entries);
   if (payload.kind === "classic") {
-    const count = [0, 2, 3].filter((index) => wrongAt(entries, index)).length;
-    if (count === 0) return [];
-    return [{ id: "letters", value: letterMask(classicShown(payload), count) }];
+    // First letter after the second wrong guess, second letter after the fifth.
+    const count = [1, 4].filter((index) => wrongAt(entries, index)).length;
+    const shown = leadingLetters(classicShown(payload), count);
+    return shown ? [{ id: "letters", value: shown }] : [];
   }
   if (payload.kind === "quote") {
     // Book still unlocks before the last guess, so the v0.9.22 pool rule stays.

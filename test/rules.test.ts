@@ -148,7 +148,7 @@ describe("share text and streaks", () => {
         },
       ],
     });
-    assert.match(text, /^Bibdle #42 Classic 🟨 3\/6\n⬛🟨🟨⬛⬛⬇️🟩\nhttps:\/\/bibdle\.jdoc\.cc$/);
+    assert.match(text, /^Bibdle #42 Classic 🟨 3\/6\n⬛🟨🟨⬛⬛⬇️🟩\n<https:\/\/bibdle\.jdoc\.cc>$/);
     assert.equal(text.includes("Zedek"), false);
   });
 
@@ -156,7 +156,7 @@ describe("share text and streaks", () => {
     const text = dayShareText({ puzzleNumber: 42, boxes: ["yellow", "orange", "green", "yellow", "gray"] });
     assert.equal(
       text,
-      "Bibdle #42\n🟨🟧🟩🟨⬛\nClassic · Quote · Emoji · Verse · Scripture or Shakespeare\nhttps://bibdle.jdoc.cc",
+      "Bibdle #42\n🟨🟧🟩🟨⬛\nClassic · Quote · Emoji · Verse · Scripture or Shakespeare\n<https://bibdle.jdoc.cc>",
     );
     assert.equal(text.includes("S/S"), false);
     assert.equal(text.includes("S or S"), false);

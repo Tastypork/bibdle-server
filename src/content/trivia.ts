@@ -32,6 +32,25 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const GENDERED = new RegExp(
+  `(?<![\\p{L}])(${[
+    "he", "she", "him", "her", "his", "hers", "himself", "herself",
+    "man", "men", "woman", "women", "male", "female", "boy", "girl",
+    "wife", "wives", "husband", "son", "sons", "daughter", "daughters",
+    "father", "mother", "brother", "brothers", "sister", "sisters",
+    "king", "queen", "prince", "princess", "widow", "widower", "lady", "lord",
+    "grandson", "granddaughter", "grandfather", "grandmother", "uncle", "aunt",
+    "nephew", "niece", "bride", "bridegroom", "groom", "priestess", "prophetess",
+    "mistress", "concubine", "virgin", "maiden", "patriarch", "matriarch",
+  ].join("|")})(?![\\p{L}])`,
+  "iu",
+);
+
+/** A Classic clue line must not give away the Gender column. */
+export function revealsGender(line: string): boolean {
+  return GENDERED.test(line);
+}
+
 /** Whole name or alias, case-insensitive. Short fragments are ignored. */
 export function mentionsAnswerName(line: string, name: string): boolean {
   const trimmed = name.trim();

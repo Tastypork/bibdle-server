@@ -6,7 +6,7 @@ import { MODES, parseMode, type Mode } from "../modes.ts";
 import { canonicalEra, canonicalRole } from "../game/traits.ts";
 import type { PuzzlePayload } from "../game/types.ts";
 import { quoteSpeakerSharesBook } from "./quote-pool.ts";
-import { mentionsAnswerName } from "./trivia.ts";
+import { mentionsAnswerName, revealsGender } from "./trivia.ts";
 
 export type ModeFile = {
   mode?: string;
@@ -906,6 +906,8 @@ function triviaLine(id: string, value: unknown, names: string[], problems: strin
     problems.push(`${id} trivia names the answer`);
     return undefined;
   }
+  // A line that gives away the Gender column is left off rather than failing the import.
+  if (revealsGender(line)) return undefined;
   return line;
 }
 

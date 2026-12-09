@@ -1,7 +1,8 @@
 import { boxEmoji, MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import type { Entry, TraitFeedback, TraitName } from "./types.ts";
 
-const LINK = "https://bibdle.jdoc.cc";
+// Angle brackets keep Discord from unfurling the link into an embed.
+const LINK = "<https://bibdle.jdoc.cc>";
 const CLASSIC_TRAITS: TraitName[] = ["testament", "book", "role", "people", "era", "gender"];
 
 function eraGlyph(trait: TraitName, tile: TraitFeedback): string {

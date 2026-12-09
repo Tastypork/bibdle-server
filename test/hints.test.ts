@@ -94,24 +94,22 @@ describe("classic letter mask", () => {
 describe("classic letter hints", () => {
   const payload = classic();
 
-  it("unlocks one letter before guess 2, 4, and 5 only after that earlier guess was wrong", () => {
+  it("shows the first letter after two wrong guesses and the second after five", () => {
     const mask = (results: boolean[]) => hintsFor(payload, classicEntries(results));
     assert.deepEqual(mask([]), []);
-    assert.deepEqual(mask([false]), [{ id: "letters", value: "Z____ _______" }]);
-    assert.deepEqual(mask([false, false]), [{ id: "letters", value: "Z____ _______" }]);
-    assert.deepEqual(mask([false, false, false]), [{ id: "letters", value: "Ze___ _______" }]);
-    assert.deepEqual(mask([false, false, false, false]), [{ id: "letters", value: "Zed__ _______" }]);
-    assert.deepEqual(mask([false, false, false, false, false]), [{ id: "letters", value: "Zed__ _______" }]);
-    assert.deepEqual(mask([false, false, false, false, false, false]), [{ id: "letters", value: "Zed__ _______" }]);
+    assert.deepEqual(mask([false]), []);
+    assert.deepEqual(mask([false, false]), [{ id: "letters", value: "Z" }]);
+    assert.deepEqual(mask([false, false, false, false]), [{ id: "letters", value: "Z" }]);
+    assert.deepEqual(mask([false, false, false, false, false]), [{ id: "letters", value: "Ze" }]);
+    assert.deepEqual(mask([false, false, false, false, false, false]), [{ id: "letters", value: "Ze" }]);
   });
 
   it("stops later letters when a guess solves the game", () => {
     const mask = (results: boolean[]) => hintsFor(payload, classicEntries(results));
     assert.deepEqual(mask([true]), []);
-    assert.deepEqual(mask([false, true]), [{ id: "letters", value: "Z____ _______" }]);
-    assert.deepEqual(mask([false, false, true]), [{ id: "letters", value: "Z____ _______" }]);
-    assert.deepEqual(mask([false, false, false, true]), [{ id: "letters", value: "Ze___ _______" }]);
-    assert.deepEqual(mask([false, false, false, false, true]), [{ id: "letters", value: "Zed__ _______" }]);
+    assert.deepEqual(mask([false, true]), []);
+    assert.deepEqual(mask([false, false, true]), [{ id: "letters", value: "Z" }]);
+    assert.deepEqual(mask([false, false, false, false, true]), [{ id: "letters", value: "Z" }]);
   });
 
   it("hides the answer name and unrevealed letters before the game ends", () => {
@@ -129,25 +127,22 @@ describe("classic letter hints", () => {
       }
       assert.deepEqual(hiddenKeys(view), []);
     }
-    const solved = presentGame({ mode: "classic", payload, entries: classicEntries([false, true]), puzzleNumber: 7 });
+    const solved = presentGame({ mode: "classic", payload, entries: classicEntries([false, false, true]), puzzleNumber: 7 });
     assert.equal(solved.reveal?.answer, "Zedek Fixture");
-    assert.equal(solved.hints_unlocked[0]?.value, "Z____ _______");
+    assert.equal(solved.hints_unlocked[0]?.value, "Z");
     assert.equal(JSON.stringify(solved.reveal).includes("portrait_url"), false);
   });
 
-  it("uses the display name and adds nothing once eligible letters run out", () => {
+  it("uses the display name, never gives the length, and never shows the last letter", () => {
     const joseph = classic({ characterId: "joseph-6", name: "Joseph", firstLetter: "J" });
-    const open = presentGame({ mode: "classic", payload: joseph, entries: classicEntries([false, false, false, false]), puzzleNumber: 1 });
-    assert.equal(open.hints_unlocked[0]?.value, "Jos___ ___ _________");
-    assert.equal(JSON.stringify(open).includes("Joseph"), false);
+    const open = presentGame({ mode: "classic", payload: joseph, entries: classicEntries([false, false, false, false, false]), puzzleNumber: 1 });
+    assert.equal(open.hints_unlocked[0]?.value, "Jo");
     assert.equal(JSON.stringify(open).includes("Carpenter"), false);
-    const short = classic({ characterId: "peg-1", name: "Peg", firstLetter: "P" });
-    assert.equal(hintsFor(short, classicEntries([false, false, false, false]))[0]?.value, "Pe_");
+    assert.equal(open.hints_unlocked[0]?.value.includes("_"), false);
+    const short = classic({ characterId: "jo-1", name: "Jo", firstLetter: "J" });
+    assert.equal(hintsFor(short, classicEntries([false, false, false, false, false]))[0]?.value, "J");
     const punct = classic({ characterId: "omae-1", name: "O'Mae Quin", firstLetter: "O" });
-    const view = presentGame({ mode: "classic", payload: punct, entries: classicEntries([false]), puzzleNumber: 1 });
-    assert.equal(view.hints_unlocked[0]?.value, "O'___ ____");
-    assert.equal(JSON.stringify(view).includes("O'Mae Quin"), false);
-    assert.equal(JSON.stringify(view).includes("Quin"), false);
+    assert.equal(hintsFor(punct, classicEntries([false, false, false, false, false]))[0]?.value, "OM");
   });
 });
 
