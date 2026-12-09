@@ -176,9 +176,11 @@ describe("content validation", () => {
       "703429a1736d548751526f2e0af031e4a5229a03fb2ae2335e4435e5143dee08",
       "cd4330137ab2cdd3fe27b96b263b62d8c4ac000dcb5eb6d184a77c824f6a85d9",
       "2212c866b49913a05e6dd5793264259ff4a7dc9e113da635f5d0269686a02dd4",
+      "b127d1e39f0598eae00ef8ce878f52d91270628f4495f41c37aaaa616534e3b7",
+      "bd67b8e4c1ea3063a896ef940ab85d2890acadf36c3399ac04077bebc4908c8c",
     ]);
     assert.equal(superseded.has(hash), false);
-    assert.equal(hash, "b127d1e39f0598eae00ef8ce878f52d91270628f4495f41c37aaaa616534e3b7");
+    assert.equal(hash, "619cb131348c16dc090b9ecf08fb4ce291adbc530420c493c70662769e16ab99");
     assert.equal(Buffer.from(bytes).includes("classic_puzzle_lines"), false);
     assert.equal(Buffer.from(bytes).includes("display_name"), false);
     assert.equal(Buffer.from(bytes).includes("line_index"), false);
