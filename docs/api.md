@@ -68,7 +68,7 @@ Games, streaks, shares, and portraits belong to one server: playing in one serve
 }
 ```
 
-`status` is `not_started`, `in_progress`, or `finished`. `box` is present only when finished: `green`, `yellow`, `orange`, `red`. Scripture or Shakespeare never uses orange. `available` is false when that mode has no puzzle today.
+`status` is `not_started`, `in_progress`, or `finished`. `box` is present only when finished: `green`, `yellow`, `orange`, or `red`. Classic, Quote, Emoji, and Verse use the guess the puzzle was solved on: 1 or 2 is `green`, 3 or 4 is `yellow`, 5 or 6 is `orange`, and a miss is `red`. Scripture or Shakespeare uses how many of the three rounds were right: 3 is `green`, 2 is `yellow`, 1 is `orange`, and 0 is `red`. `available` is false when that mode has no puzzle today.
 
 `streak.daily` is this player's run of consecutive days with any finished game, the same numbers as `streak.daily` on a finished game. Both are 0 for a player who has not finished a game. Today does not break a streak that is still open.
 
@@ -182,7 +182,7 @@ On a finished game:
 }
 ```
 
-`game` is consecutive days that mode was finished. `solve` is consecutive days it was solved (for Scripture or Shakespeare, all three rounds answered). `perfect` is consecutive days with a green box. `daily` is consecutive days with any finished game. Today does not break a streak that is still open.
+`game` is consecutive days that mode was finished. `solve` is consecutive days it was solved (for Scripture or Shakespeare, all three rounds answered). `perfect` is consecutive days with a green box: a solve in 1 or 2 guesses, or all 3 Scripture or Shakespeare rounds right. `daily` is consecutive days with any finished game. Today does not break a streak that is still open.
 
 ## Daily game
 
@@ -205,7 +205,7 @@ Both return:
 }
 ```
 
-Finished games add `outcome` (`solved` or `missed`), `result` (`3/6`, `X/6`, or `2/3`), `box`, `reveal`, and `streak`. `closed_by_reset` is true when midnight closed the game.
+Finished games add `outcome` (`solved` or `missed`), `result` (`3/6`, `X/6`, or `2/3`), `box` (the same `green` / `yellow` / `orange` / `red` values as `games.*.box` on `GET /api/day`), `reveal`, and `streak`. `closed_by_reset` is true when midnight closed the game.
 
 Guess caps are 6, except Scripture or Shakespeare which has 3 rounds. Guesses are guess-list ids, never free text.
 
@@ -225,7 +225,7 @@ No auth and nothing is stored.
 
 The puzzle's daily date is strictly before today's Los Angeles date, or the puzzle is a `practice_seed`. Today's, future, and unscheduled puzzles are never served.
 
-`POST /api/practice/:game/guess` with `{ "practice_id", "entries", "guess" }` replays every entry, then applies `guess`. The response includes `entries`, `hints_unlocked`, `status`, `prompt`, `box` (`null` until the end), `max_guesses`, and `reveal` only when the practice game has ended. That reveal includes `portrait_url` when the answer has a portrait. Use that URL as given. The `practice_id` from `/next` is not accepted by the portrait route.
+`POST /api/practice/:game/guess` with `{ "practice_id", "entries", "guess" }` replays every entry, then applies `guess`. The response includes `entries`, `hints_unlocked`, `status`, `prompt`, `box` (`null` until the end, then the same `green` / `yellow` / `orange` / `red` values as a daily game), `max_guesses`, and `reveal` only when the practice game has ended. That reveal includes `portrait_url` when the answer has a portrait. Use that URL as given. The `practice_id` from `/next` is not accepted by the portrait route.
 
 ## Share
 
@@ -241,7 +241,7 @@ In a server channel or thread, the bot posts the card image and the spoiler-free
 
 `GET /api/leaderboard?guild_id&period=today|week|month|all`
 
-Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display_name`, `avatar`), `boxes` (five slugs, gray when unfinished), `in_progress`, and `streak`. Week rows also have `days_played` and `days_in_period`. Points are not included. Order is the hidden point total, then green boxes, then games played, then the daily streak. Tied rows share a rank.
+Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display_name`, `avatar`), `boxes` (five colors in Classic, Quote, Emoji, Verse, Scripture or Shakespeare order; each is `green`, `yellow`, `orange`, `red`, or `gray` when unfinished, using the same scale as `box`), `in_progress`, and `streak`. Week rows also have `days_played` and `days_in_period`. Points are not included. Order is the hidden point total, then green boxes, then games played, then the daily streak. Tied rows share a rank.
 
 ## Health
 

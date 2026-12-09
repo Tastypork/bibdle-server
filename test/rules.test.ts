@@ -6,10 +6,11 @@ import { personKey, traitMap, type RosterRow } from "../src/game/roster.ts";
 import { ContentError } from "../src/errors.ts";
 import { classicTiles, verseTile } from "../src/game/feedback.ts";
 import { applyGuess, presentGame } from "../src/game/engine.ts";
-import { scoreGame } from "../src/game/scoring.ts";
+import { resultColor, scoreGame } from "../src/game/scoring.ts";
 import { dayShareText, gameShareText } from "../src/game/share-text.ts";
 import { dailyStreak } from "../src/game/streaks.ts";
 import type { ClassicPayload, Entry, TraitCharacter } from "../src/game/types.ts";
+import { MODES, maxGuesses, type Mode } from "../src/modes.ts";
 import { laDateString, laHour, laMidnightUtc, nextLaMidnightUtc } from "../src/time.ts";
 import { RateLimiter } from "../src/rate-limit.ts";
 
@@ -87,39 +88,68 @@ describe("Classic tiles", () => {
 });
 
 describe("scoring", () => {
-  it("scores guess games from 6 down to 1 and misses at 0", () => {
-    const solved = (count: number) => {
+  it("colors a solved guess 1 or 2 green, 3 or 4 yellow, 5 or 6 orange, and a miss red", () => {
+    const solved = (mode: Mode, count: number) => {
       const entries: Entry[] = Array.from({ length: count }, (_, index) => ({
         index,
         guess: String(index),
         feedback: { type: "quote", correct: index === count - 1 },
       }));
-      return scoreGame("classic", entries, false);
+      return scoreGame(mode, entries, false);
     };
-    assert.deepEqual(solved(1), { status: "solved", box: "green", points: 6 });
-    assert.deepEqual(solved(3), { status: "solved", box: "yellow", points: 4 });
-    assert.deepEqual(solved(6), { status: "solved", box: "orange", points: 1 });
+    const expected = [
+      [1, "green", 6],
+      [2, "green", 5],
+      [3, "yellow", 4],
+      [4, "yellow", 3],
+      [5, "orange", 2],
+      [6, "orange", 1],
+    ] as const;
+    for (const mode of MODES) {
+      if (mode === "shakespeare") {
+        assert.equal(maxGuesses(mode), 3);
+        continue;
+      }
+      assert.equal(maxGuesses(mode), 6);
+      for (const [count, box, points] of expected) {
+        assert.equal(resultColor(true, count, mode), box);
+        assert.deepEqual(solved(mode, count), { status: "solved", box, points });
+      }
+      assert.equal(resultColor(false, 6, mode), "red");
+      assert.equal(resultColor(true, 7, mode), "orange");
+    }
     const missed: Entry[] = Array.from({ length: 6 }, (_, index) => ({
       index,
       guess: String(index),
       feedback: { type: "quote", correct: false },
     }));
     assert.deepEqual(scoreGame("quote", missed, false), { status: "missed", box: "red", points: 0 });
+    assert.equal(scoreGame("quote", missed, false).box, resultColor(false, 6, "quote"));
     assert.deepEqual(scoreGame("quote", missed.slice(0, 2), true), { status: "missed", box: "red", points: 0 });
+    assert.equal(scoreGame("emoji", missed.slice(0, 2), true).box, resultColor(false, 2, "emoji"));
   });
 
-  it("scores scripture or shakespeare at 2 points a round and never orange", () => {
+  it("colors scripture or shakespeare by rounds right: 3 green, 2 yellow, 1 orange, 0 red", () => {
     const rounds = (correct: boolean[]) =>
       correct.map((right, index) => ({
         index,
         guess: right ? "scripture" : "shakespeare",
         feedback: { type: "scripture-or-shakespeare" as const, correct: right, source: "scripture" as const },
       }));
+    const right = (correct: boolean[]) => correct.filter(Boolean).length;
+    assert.equal(resultColor(true, 3, "shakespeare"), "green");
+    assert.equal(resultColor(true, 2, "shakespeare"), "yellow");
+    assert.equal(resultColor(false, 1, "shakespeare"), "orange");
+    assert.equal(resultColor(true, 0, "shakespeare"), "red");
     assert.deepEqual(scoreGame("shakespeare", rounds([true, true, true]), false), { status: "solved", box: "green", points: 6 });
     assert.deepEqual(scoreGame("shakespeare", rounds([true, true, false]), false), { status: "solved", box: "yellow", points: 4 });
-    assert.deepEqual(scoreGame("shakespeare", rounds([true, false, false]), false), { status: "solved", box: "red", points: 2 });
+    assert.deepEqual(scoreGame("shakespeare", rounds([true, false, false]), false), { status: "solved", box: "orange", points: 2 });
     assert.deepEqual(scoreGame("shakespeare", rounds([false, false, false]), false), { status: "solved", box: "red", points: 0 });
-    assert.deepEqual(scoreGame("shakespeare", rounds([true]), true), { status: "missed", box: "red", points: 2 });
+    assert.equal(scoreGame("shakespeare", rounds([true, false, false]), false).box, resultColor(true, right([true, false, false]), "shakespeare"));
+    assert.deepEqual(scoreGame("shakespeare", rounds([true, true]), true), { status: "missed", box: "yellow", points: 4 });
+    assert.deepEqual(scoreGame("shakespeare", rounds([true]), true), { status: "missed", box: "orange", points: 2 });
+    assert.deepEqual(scoreGame("shakespeare", rounds([false]), true), { status: "missed", box: "red", points: 0 });
+    assert.equal(scoreGame("shakespeare", rounds([true]), true).box, resultColor(false, 1, "shakespeare"));
   });
 });
 

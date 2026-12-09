@@ -1,4 +1,5 @@
-import { boxEmoji, MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
+import { boxEmoji, maxGuesses, MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
+import { RESULT_COLOR_SCALE, resultColor, resultFacts } from "./scoring.ts";
 import type { Entry, TraitFeedback, TraitName } from "./types.ts";
 
 // Angle brackets keep Discord from unfurling the link into an embed.
@@ -40,6 +41,16 @@ function shakespeareRow(entries: Entry[]): string {
   return entries.map((entry) => mark(entry.feedback.correct, "🟥")).join("");
 }
 
+function headerBox(input: { mode: Mode; box: string; entries: Entry[] }): string {
+  const facts = resultFacts(input.mode, input.entries);
+  const known =
+    RESULT_COLOR_SCALE[input.mode] === "rounds-correct"
+      ? input.entries.length > 0
+      : facts.solved || input.entries.length >= maxGuesses(input.mode);
+  if (!known) return input.box;
+  return resultColor(facts.solved, facts.guessCount, input.mode);
+}
+
 export function gameShareText(input: {
   mode: Mode;
   puzzleNumber: number | null;
@@ -47,7 +58,7 @@ export function gameShareText(input: {
   result: string;
   entries: Entry[];
 }): string {
-  const header = `Bibdle #${input.puzzleNumber ?? "?"} ${MODE_LABEL[input.mode]} ${boxEmoji(input.box)} ${input.result}`;
+  const header = `Bibdle #${input.puzzleNumber ?? "?"} ${MODE_LABEL[input.mode]} ${boxEmoji(headerBox(input))} ${input.result}`;
   let grid = "";
   if (input.mode === "classic") grid = input.entries.map(classicRow).join("\n");
   else if (input.mode === "verse") grid = verseRow(input.entries);

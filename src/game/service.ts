@@ -5,7 +5,7 @@ import { laDateString, nextLaMidnightUtc } from "../time.ts";
 import { applyGuess, presentGame } from "./engine.ts";
 import { loadRoster, personKey, traitMap } from "./roster.ts";
 import { withPortrait } from "../portraits.ts";
-import { scoreGame } from "./scoring.ts";
+import { scoreGame, storedResultColor } from "./scoring.ts";
 import { dailyStreak, gameStreak, perfectStreak, solveStreak, type FinishedDay, type PuzzleDay } from "./streaks.ts";
 import type { Entry, Feedback, GameView, PuzzlePayload, StreakView } from "./types.ts";
 
@@ -39,11 +39,22 @@ function asFeedback(value: unknown): Feedback {
 }
 
 async function streakFor(db: Sql, playerId: string, guildId: string, mode: Mode, today: string): Promise<StreakView> {
-  const games = await db.all<FinishedDay>(
-    `SELECT day::text AS day, mode, status, box
+  const rows = await db.all<FinishedDay & { guesses_used: number; correct_count: number }>(
+    `SELECT day::text AS day, mode, status, box,
+            (SELECT count(*)::int FROM guesses q WHERE q.game_id = games.id) AS guesses_used,
+            (SELECT count(*)::int FROM guesses q WHERE q.game_id = games.id AND (q.feedback->>'correct') = 'true') AS correct_count
      FROM games WHERE player_id = $1 AND guild_id = $2 AND status IN ('solved', 'missed')`,
     [playerId, guildId],
   );
+  const games: FinishedDay[] = rows.map((row) => {
+    const status = row.status === "missed" ? "missed" : "solved";
+    return {
+      day: row.day,
+      mode: row.mode,
+      status,
+      box: storedResultColor(row.mode, status, row.guesses_used, row.correct_count, row.box) ?? row.box,
+    };
+  });
   const puzzles = await db.all<PuzzleDay>(`SELECT day::text AS day, mode FROM puzzles WHERE day IS NOT NULL`);
   return {
     game: gameStreak(games, puzzles, mode, today),
@@ -72,9 +83,16 @@ export async function dayState(playerId: string, guildId: string, now = new Date
     `SELECT mode, puzzle_number FROM puzzles WHERE day = $1`,
     [today],
   );
-  const games = await sql().all<{ mode: Mode; status: string; box: string | null; guesses_used: number }>(
+  const games = await sql().all<{
+    mode: Mode;
+    status: string;
+    box: string | null;
+    guesses_used: number;
+    correct_count: number;
+  }>(
     `SELECT g.mode, g.status, g.box,
-            (SELECT count(*)::int FROM guesses q WHERE q.game_id = g.id) AS guesses_used
+            (SELECT count(*)::int FROM guesses q WHERE q.game_id = g.id) AS guesses_used,
+            (SELECT count(*)::int FROM guesses q WHERE q.game_id = g.id AND (q.feedback->>'correct') = 'true') AS correct_count
      FROM games g WHERE g.player_id = $1 AND g.guild_id = $2 AND g.day = $3`,
     [playerId, guildId, today],
   );
@@ -94,12 +112,15 @@ export async function dayState(playerId: string, guildId: string, now = new Date
       result[slug] = { status: "not_started", available: available.has(mode) };
       continue;
     }
-    const finished = game.status === "solved" || game.status === "missed";
+    const status = game.status === "solved" || game.status === "missed" ? game.status : null;
+    const box = status
+      ? storedResultColor(mode, status, game.guesses_used, game.correct_count, game.box)
+      : null;
     result[slug] = {
-      status: finished ? "finished" : "in_progress",
+      status: status ? "finished" : "in_progress",
       guesses_used: game.guesses_used,
       available: available.has(mode),
-      ...(finished && game.box ? { box: game.box } : {}),
+      ...(box ? { box } : {}),
     };
   }
   return {
