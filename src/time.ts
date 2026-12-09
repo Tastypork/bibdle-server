@@ -48,6 +48,22 @@ export function laDateString(date: Date): string {
   return `${part.year}-${part.month}-${part.day}`;
 }
 
+/** America/Los_Angeles date of published puzzle No. 1. */
+export const DAY_ONE = "2026-12-09";
+
+const MS_PER_DAY = 86_400_000;
+
+/**
+ * Published puzzle number for a calendar date: days after DAY_ONE, plus 1.
+ * 2026-12-09 is 1, 2026-12-10 is 2. Earlier dates are 0 or negative.
+ */
+export function puzzleNumberForDay(day: string, anchor = DAY_ONE): number {
+  const start = Date.parse(`${anchor}T00:00:00Z`);
+  const end = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error("puzzle day is not a calendar date");
+  return Math.round((end - start) / MS_PER_DAY) + 1;
+}
+
 export function laHour(date: Date): number {
   const hour = Number(parts(date, ZONE).hour);
   return hour === 24 ? 0 : hour;

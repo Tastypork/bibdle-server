@@ -62,7 +62,7 @@ describe("GET /api/health", () => {
     }
     assert.equal(response.text.includes(databaseUrl), false);
     assert.equal(response.text.includes("bibdle:bibdle"), false);
-    assert.deepEqual(Object.keys(body).sort(), ["channel_posts", "commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
+    assert.deepEqual(Object.keys(body).sort(), ["channel_posts", "commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env", "today"]);
     assert.equal(response.json?.commands, null);
     assert.equal(response.json?.entry_point_handler, null);
     assert.equal(response.json?.commands_skip, "not_production");
@@ -80,6 +80,7 @@ describe("GET /api/health", () => {
       const response = await api("GET", "/api/health");
       assert.equal(response.json?.db_ok, false);
       assert.equal(response.json?.content_imported, null);
+      assert.equal(response.json?.today, null);
       assert.equal(response.json?.commands, null);
       assert.equal(response.json?.entry_point_handler, null);
       assert.equal(response.json?.commands_skip, "not_production");
@@ -102,6 +103,7 @@ describe("GET /api/health", () => {
       assert.equal(envFlags.DATABASE_URL, false);
       assert.equal(health.json?.db_ok, false);
       assert.equal(health.json?.content_imported, null);
+      assert.equal(health.json?.today, null);
       assert.equal(health.json?.content_import, null);
       assert.equal(health.json?.commands, null);
       assert.equal(health.json?.entry_point_handler, null);
@@ -134,7 +136,7 @@ describe("GET /api/health", () => {
       content_import: { content_hash: string; imported_at: string } | null;
       content_files: Record<string, string>;
     };
-    assert.deepEqual(Object.keys(response.json ?? {}).sort(), ["channel_posts", "commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env"]);
+    assert.deepEqual(Object.keys(response.json ?? {}).sort(), ["channel_posts", "commands", "commands_skip", "content_files", "content_import", "content_imported", "db_ok", "entry_point_handler", "env", "today"]);
     assert.equal(response.json?.commands, null);
     assert.equal(response.json?.entry_point_handler, null);
     assert.equal(response.json?.commands_skip, "not_production");

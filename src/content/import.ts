@@ -9,7 +9,7 @@ import { applyTriviaBundle, assignDisplayName, TRIVIA_CIPHERTEXT } from "./trivi
 import type { ImportedCharacter, ImportedPuzzle, ModeFile, ValidatedContent } from "./validate.ts";
 import { validateContent } from "./validate.ts";
 import { ensurePortraitBlobs } from "../portraits.ts";
-import { laDateString } from "../time.ts";
+import { laDateString, puzzleNumberForDay } from "../time.ts";
 
 export function contentDirectory(): string {
   return env("BIBDLE_CONTENT_DIR") ?? path.resolve("content");
@@ -151,7 +151,7 @@ async function insertPuzzles(db: Sql, puzzles: ImportedPuzzle[]): Promise<void> 
         puzzle.mode,
         puzzle.day,
         puzzle.practiceSeed,
-        puzzle.puzzleNumber,
+        puzzle.day === null ? null : puzzleNumberForDay(puzzle.day),
         puzzle.lockedAt,
         JSON.stringify(puzzle.payload),
       );

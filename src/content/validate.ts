@@ -3,6 +3,7 @@ import { characterScheduleProblems, playerFacingName, poolCharacterFor, type Sch
 import { ContentError } from "../errors.ts";
 import { buildCharacterGuessList, type GuessSource } from "./guess-list.ts";
 import { MODES, parseMode, type Mode } from "../modes.ts";
+import { puzzleNumberForDay } from "../time.ts";
 import { canonicalEra, canonicalRole } from "../game/traits.ts";
 import type { PuzzlePayload } from "../game/types.ts";
 import { quoteSpeakerSharesBook } from "./quote-pool.ts";
@@ -397,13 +398,13 @@ export function validateContent(
         problems.push(`Practice seed ${puzzle.id} is on the daily schedule`);
       }
       puzzle.day = item.day;
-      puzzle.puzzleNumber = item.puzzleNumber;
+      puzzle.puzzleNumber = puzzleNumberForDay(item.day);
       puzzle.lockedAt = item.lockedAt;
       const existing = numberByDay.get(item.day);
-      if (existing !== undefined && existing !== item.puzzleNumber) {
+      if (existing !== undefined && existing !== puzzle.puzzleNumber) {
         problems.push(`Puzzle number for ${item.day} disagrees across modes`);
       }
-      numberByDay.set(item.day, item.puzzleNumber);
+      numberByDay.set(item.day, puzzle.puzzleNumber);
       if (mode === "classic" && puzzle.payload.kind === "classic") answerIds.get(mode)?.add(puzzle.payload.characterId);
       if (mode === "quote" && puzzle.payload.kind === "quote") answerIds.get(mode)?.add(puzzle.payload.speakerId);
       if (mode === "emoji" && puzzle.payload.kind === "emoji") answerIds.get(mode)?.add(puzzle.payload.characterId);
@@ -532,10 +533,8 @@ function readSchedule(mode: Mode, raw: unknown, problems: string[]): ScheduleIte
   if (!isIsoDate(day)) problems.push(`${mode} schedule row has a bad date_pt`);
   const puzzleId = typeof raw.puzzle_id === "string" ? raw.puzzle_id : "";
   if (!puzzleId) problems.push(`${mode} schedule row is missing puzzle_id`);
-  const puzzleNumber = raw.test_puzzle_number ?? raw.puzzle_number;
-  if (typeof puzzleNumber !== "number" || !Number.isInteger(puzzleNumber)) {
-    problems.push(`${mode} schedule row ${day} is missing test_puzzle_number`);
-  }
+  // Schedule test_puzzle_number / puzzle_number is not the published number.
+  // DAY_ONE fixes that at import, so a missing or uneven file number does not reject the row.
   for (const field of ["picked_by", "checks", "change_log"]) {
     if (!(field in raw)) problems.push(`${mode} schedule row ${day || "?"} is missing ${field}`);
   }
@@ -544,8 +543,8 @@ function readSchedule(mode: Mode, raw: unknown, problems: string[]): ScheduleIte
   if (locked !== null && locked !== undefined && typeof locked !== "string") {
     problems.push(`${mode} schedule row ${day} has a bad locked_at`);
   }
-  if (!day || !puzzleId || typeof puzzleNumber !== "number") return [];
-  return [{ mode, day, puzzleId, puzzleNumber, lockedAt }];
+  if (!isIsoDate(day) || !puzzleId) return [];
+  return [{ mode, day, puzzleId, puzzleNumber: puzzleNumberForDay(day), lockedAt }];
 }
 
 function readPuzzle(

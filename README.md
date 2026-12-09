@@ -46,6 +46,8 @@ The plaintext directory holds `classic.json`, `quote.json`, `emoji.json`, `verse
 
 `BIBDLE_SCHEDULE_MIN_DAYS` defaults to 0 for this milestone so the short test batch (2026-11-30 through 2027-01-03) can deploy. A horizon under 120 days is still a warning. The 30-day failure remains available by setting the variable.
 
+Published puzzle numbers ignore `test_puzzle_number` in the schedule file. `DAY_ONE` in `src/time.ts` is `2026-12-09` (America/Los_Angeles), and that date is puzzle No. 1 in every mode. A later Los Angeles date is that many days plus 1, so 2026-12-10 is No. 2. Dates, puzzle order, and the midnight rollover stay on the schedule. Days before the anchor are 0 or negative and remain in the practice pool. Import writes the number from that anchor on every run, including after a database wipe. Games, live messages, summaries, and share text copy the stored number.
+
 On deploy, migrations run before import. Each file is applied once, recorded in `schema_migrations`, and guarded by an advisory lock so overlapping deploys and cold starts are safe. The first request applies any migration that is still pending, then imports anything the build could not write yet. The game schema itself is unchanged.
 
 ## Local checks

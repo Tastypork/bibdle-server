@@ -9,6 +9,7 @@ import {
   type DeployGate,
 } from "./discord/register.ts";
 import { env } from "./env.ts";
+import { parseMode, publicMode, type PublicMode } from "./modes.ts";
 import { laDateString } from "./time.ts";
 
 /** Names only. The handler reports whether each variable is set, never its value. */
@@ -50,6 +51,11 @@ export type HealthReport = {
     recap_posted: number | null;
     recap_skipped: number | null;
   };
+  /** Los Angeles date and that day's published puzzle number per mode. Null when the lookup fails. */
+  today: {
+    date_pt: string;
+    puzzle_numbers: Record<PublicMode, number | null>;
+  } | null;
 };
 
 const EMPTY_CHANNEL_POSTS: HealthReport["channel_posts"] = {
@@ -58,8 +64,39 @@ const EMPTY_CHANNEL_POSTS: HealthReport["channel_posts"] = {
   recap_skipped: null,
 };
 
-async function channelPostCounts(): Promise<HealthReport["channel_posts"]> {
-  const today = laDateString(new Date());
+function integerOrNull(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  if (typeof value === "string" && /^-?\d+$/.test(value)) return Number(value);
+  return null;
+}
+
+function emptyPuzzleNumbers(): Record<PublicMode, number | null> {
+  return {
+    classic: null,
+    quote: null,
+    emoji: null,
+    verse: null,
+    "scripture-or-shakespeare": null,
+  };
+}
+
+async function todayNumbers(now: Date): Promise<NonNullable<HealthReport["today"]>> {
+  const date_pt = laDateString(now);
+  const rows = await sql().all<{ mode: string; puzzle_number: number | string | null }>(
+    `SELECT mode, puzzle_number FROM puzzles WHERE day = $1::date`,
+    [date_pt],
+  );
+  const puzzle_numbers = emptyPuzzleNumbers();
+  for (const row of rows) {
+    const mode = parseMode(row.mode);
+    if (!mode) continue;
+    puzzle_numbers[publicMode(mode)] = integerOrNull(row.puzzle_number);
+  }
+  return { date_pt, puzzle_numbers };
+}
+
+async function channelPostCounts(now: Date): Promise<HealthReport["channel_posts"]> {
+  const today = laDateString(now);
   const live = await sql().one<{ count: number | string }>(
     `SELECT count(*)::int AS count FROM live_embeds WHERE day = $1::date AND message_id IS NOT NULL`,
     [today],
@@ -102,7 +139,7 @@ async function latestImport(): Promise<ContentImportRecord | null> {
   return { content_hash: row.content_hash, imported_at };
 }
 
-export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
+export async function healthReport(gate?: DeployGate, now = new Date()): Promise<HealthReport> {
   const flags = envFlags();
   const content_files = await contentFileDigests().catch(() => ({}));
   const commands_skip = commandsSkip(gate);
@@ -115,6 +152,7 @@ export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
     entry_point_handler: null,
     commands_skip,
     channel_posts: EMPTY_CHANNEL_POSTS,
+    today: null,
   };
   if (!flags.DATABASE_URL) return { ...empty, db_ok: false };
   try {
@@ -157,9 +195,15 @@ export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
   }
   let channel_posts = EMPTY_CHANNEL_POSTS;
   try {
-    channel_posts = await channelPostCounts();
+    channel_posts = await channelPostCounts(now);
   } catch {
     channel_posts = EMPTY_CHANNEL_POSTS;
+  }
+  let today: HealthReport["today"] = null;
+  try {
+    today = await todayNumbers(now);
+  } catch {
+    today = null;
   }
   return {
     env: flags,
@@ -171,5 +215,6 @@ export async function healthReport(gate?: DeployGate): Promise<HealthReport> {
     entry_point_handler,
     commands_skip: skip,
     channel_posts,
+    today,
   };
 }

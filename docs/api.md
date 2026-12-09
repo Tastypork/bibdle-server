@@ -281,6 +281,16 @@ Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display
     "live_embeds_today": 1,
     "recap_posted": 0,
     "recap_skipped": 0
+  },
+  "today": {
+    "date_pt": "2026-12-09",
+    "puzzle_numbers": {
+      "classic": 1,
+      "quote": 1,
+      "emoji": 1,
+      "verse": 1,
+      "scripture-or-shakespeare": 1
+    }
   }
 }
 ```
@@ -296,6 +306,8 @@ Each env entry is only a boolean: whether that variable is set. Values, lengths,
 `commands_skip` is why this request did not try to register: `not_production` when the Netlify deploy context is not `production`, `no_deploy_id` when that context is production but the deploy id is missing, and `missing_config` when `DISCORD_CLIENT_SECRET` is unset. It is `null` when registration may run. The field never includes secret values. The gate is `context.deploy.context` and `context.deploy.id` on the Netlify Functions handler ([Functions API reference](https://docs.netlify.com/build/functions/api/)). Deploy previews and branch deploys do not register commands. After a failed attempt, the function instance remembers that deploy id and, until five minutes have passed, later requests return without opening a direct database connection or taking the command advisory lock.
 
 `channel_posts` is counts only: `live_embeds_today` is how many live messages have been posted for today's Pacific date, and `recap_posted` / `recap_skipped` count summary rows. The object has no channel ids, message ids, or tokens. When the database cannot be read, each count is `null`.
+
+`today` is the America/Los_Angeles date and that day's published puzzle number for `classic`, `quote`, `emoji`, `verse`, and `scripture-or-shakespeare`. 2026-12-09 is No. 1 and 2026-12-10 is No. 2. A mode with no row is `null`. The whole object is `null` when the lookup fails. It does not include answers or ids.
 
 Database routes other than health fail closed with 503 `db_not_configured` when `DATABASE_URL` is unset. Do not poll health on a timer. A configured database should wake only for real requests and the midnight close-out.
 
