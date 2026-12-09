@@ -65,15 +65,15 @@ async function loadGuild(guildId: string) {
   const games = await sql().all<StoredGame>(
     `SELECT g.player_id, g.day::text AS day, g.mode, g.status, g.box, g.points
      FROM games g
-     JOIN memberships m ON m.player_id = g.player_id AND m.guild_id = $1 AND m.active = true
-     WHERE g.status IN ('solved', 'missed')`,
+     JOIN memberships m ON m.player_id = g.player_id AND m.guild_id = g.guild_id AND m.active = true
+     WHERE g.guild_id = $1 AND g.status IN ('solved', 'missed')`,
     [guildId],
   );
   const open = await sql().all<OpenGame>(
     `SELECT g.player_id, g.day::text AS day, g.mode
      FROM games g
-     JOIN memberships m ON m.player_id = g.player_id AND m.guild_id = $1 AND m.active = true
-     WHERE g.status = 'open'`,
+     JOIN memberships m ON m.player_id = g.player_id AND m.guild_id = g.guild_id AND m.active = true
+     WHERE g.guild_id = $1 AND g.status = 'open'`,
     [guildId],
   );
   return { members, games, open };
@@ -209,8 +209,8 @@ export async function serverStreak(guildId: string, today: string): Promise<numb
   const rows = await sql().all<{ day: string; joined_at: Date }>(
     `SELECT g.day::text AS day, m.joined_at
      FROM games g
-     JOIN memberships m ON m.player_id = g.player_id AND m.guild_id = $1 AND m.active = true
-     WHERE g.status IN ('solved', 'missed')`,
+     JOIN memberships m ON m.player_id = g.player_id AND m.guild_id = g.guild_id AND m.active = true
+     WHERE g.guild_id = $1 AND g.status IN ('solved', 'missed')`,
     [guildId],
   );
   const played = new Set<string>();

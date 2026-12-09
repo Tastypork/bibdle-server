@@ -72,7 +72,7 @@ async function route(request: Request, context: RequestContext): Promise<Respons
   const practiceTurn = match(path, "/api/practice/:game/guess");
   if (practiceTurn && request.method === "POST") return postPracticeGuess(request, practiceTurn.game);
   const gameImage = match(path, "/api/game/:game/portrait");
-  if (gameImage && request.method === "GET") return getGamePortrait(request, gameImage.game);
+  if (gameImage && request.method === "GET") return getGamePortrait(request, url, gameImage.game);
   const guess = match(path, "/api/game/:game/guess");
   if (guess && request.method === "POST") return postGuess(request, guess.game, context);
   const game = match(path, "/api/game/:game");
@@ -204,7 +204,7 @@ async function getDay(request: Request, url: URL): Promise<Response> {
   const channelId = stringField(url, undefined, "channel_id");
   await requireMember(session, player.id, guildId, false);
   if (guildId && channelId) await noteLaunch(guildId, channelId);
-  return json(await dayState(player.id));
+  return json(await dayState(player.id, guildId ?? ""));
 }
 
 async function postHelp(request: Request): Promise<Response> {
@@ -213,10 +213,12 @@ async function postHelp(request: Request): Promise<Response> {
   return json({ help_seen_at: helpSeenAt });
 }
 
-async function getGamePortrait(request: Request, game: string): Promise<Response> {
+async function getGamePortrait(request: Request, url: URL, game: string): Promise<Response> {
   const mode = modeOr404(game);
-  const { player } = await requirePlayer(request);
-  return dailyPortrait(player.id, mode);
+  const { session, player } = await requirePlayer(request);
+  const guildId = stringField(url, undefined, "guild_id");
+  await requireMember(session, player.id, guildId, false);
+  return dailyPortrait(player.id, guildId ?? "", mode);
 }
 
 async function getOneGame(request: Request, url: URL, game: string): Promise<Response> {
@@ -226,7 +228,7 @@ async function getOneGame(request: Request, url: URL, game: string): Promise<Res
   const channelId = stringField(url, undefined, "channel_id");
   await requireMember(session, player.id, guildId, false);
   if (guildId && channelId) await noteLaunch(guildId, channelId);
-  return json(await getGame(player.id, mode));
+  return json(await getGame(player.id, guildId ?? "", mode));
 }
 
 async function postGuess(request: Request, game: string, context: RequestContext): Promise<Response> {
@@ -244,7 +246,7 @@ async function postGuess(request: Request, game: string, context: RequestContext
   const rawGuess = mode === "shakespeare" ? (body.answer ?? body.guess_id) : body.guess_id;
   const guess = typeof rawGuess === "string" ? rawGuess : "";
   if (!guess) throw new ApiError(400, "invalid_guess", "Choose a guess from the list.");
-  const submitted = await submitGuess({ playerId: player.id, mode, index, guess });
+  const submitted = await submitGuess({ playerId: player.id, guildId: guildId ?? "", mode, index, guess });
   if (submitted.refreshLive && guildId && channelId && !isDirectChannel(channelType) && env("DISCORD_BOT_TOKEN")) {
     const task = refreshLiveEmbed(guildId, channelId).catch((error) => {
       console.error(error instanceof Error ? error.name : "embed");

@@ -38,11 +38,11 @@ function asFeedback(value: unknown): Feedback {
   return value as Feedback;
 }
 
-async function streakFor(db: Sql, playerId: string, mode: Mode, today: string): Promise<StreakView> {
+async function streakFor(db: Sql, playerId: string, guildId: string, mode: Mode, today: string): Promise<StreakView> {
   const games = await db.all<FinishedDay>(
     `SELECT day::text AS day, mode, status, box
-     FROM games WHERE player_id = $1 AND status IN ('solved', 'missed')`,
-    [playerId],
+     FROM games WHERE player_id = $1 AND guild_id = $2 AND status IN ('solved', 'missed')`,
+    [playerId, guildId],
   );
   const puzzles = await db.all<PuzzleDay>(`SELECT day::text AS day, mode FROM puzzles WHERE day IS NOT NULL`);
   return {
@@ -53,7 +53,7 @@ async function streakFor(db: Sql, playerId: string, mode: Mode, today: string): 
   };
 }
 
-async function viewFor(db: Sql, game: GameRow, entries: Entry[], today: string, playerId: string): Promise<GameView> {
+async function viewFor(db: Sql, game: GameRow, entries: Entry[], today: string, playerId: string, guildId: string): Promise<GameView> {
   const payload = asPayload(game.snapshot);
   const view = presentGame({
     mode: game.mode,
@@ -62,11 +62,11 @@ async function viewFor(db: Sql, game: GameRow, entries: Entry[], today: string, 
     puzzleNumber: game.puzzle_number,
     closedByReset: game.closed_by_reset,
   });
-  if (view.status === "finished") view.streak = await streakFor(db, playerId, game.mode, today);
-  return withPortrait(view, { mode: game.mode, payload });
+  if (view.status === "finished") view.streak = await streakFor(db, playerId, guildId, game.mode, today);
+  return withPortrait(view, { mode: game.mode, payload, guildId });
 }
 
-export async function dayState(playerId: string, now = new Date()) {
+export async function dayState(playerId: string, guildId: string, now = new Date()) {
   const today = laDateString(now);
   const puzzles = await sql().all<{ mode: Mode; puzzle_number: number | null }>(
     `SELECT mode, puzzle_number FROM puzzles WHERE day = $1`,
@@ -75,14 +75,14 @@ export async function dayState(playerId: string, now = new Date()) {
   const games = await sql().all<{ mode: Mode; status: string; box: string | null; guesses_used: number }>(
     `SELECT g.mode, g.status, g.box,
             (SELECT count(*)::int FROM guesses q WHERE q.game_id = g.id) AS guesses_used
-     FROM games g WHERE g.player_id = $1 AND g.day = $2`,
-    [playerId, today],
+     FROM games g WHERE g.player_id = $1 AND g.guild_id = $2 AND g.day = $3`,
+    [playerId, guildId, today],
   );
   const help = await sql().one<{ help_seen_at: Date | null }>(`SELECT help_seen_at FROM players WHERE id = $1`, [playerId]);
   const finishedDays = await sql().all<FinishedDay>(
     `SELECT day::text AS day, mode, status, box
-     FROM games WHERE player_id = $1 AND status IN ('solved', 'missed')`,
-    [playerId],
+     FROM games WHERE player_id = $1 AND guild_id = $2 AND status IN ('solved', 'missed')`,
+    [playerId, guildId],
   );
   const byMode = new Map(games.map((game) => [game.mode, game]));
   const available = new Set(puzzles.map((puzzle) => puzzle.mode));
@@ -112,7 +112,7 @@ export async function dayState(playerId: string, now = new Date()) {
   };
 }
 
-export async function getGame(playerId: string, mode: Mode, now = new Date()): Promise<GameView> {
+export async function getGame(playerId: string, guildId: string, mode: Mode, now = new Date()): Promise<GameView> {
   const today = laDateString(now);
   const puzzle = await sql().one<PuzzleRow>(
     `SELECT id, puzzle_number, payload FROM puzzles WHERE mode = $1 AND day = $2`,
@@ -121,8 +121,8 @@ export async function getGame(playerId: string, mode: Mode, now = new Date()): P
   if (!puzzle) throw new ApiError(404, "not_found", "No puzzle today.");
   const game = await sql().one<GameRow>(
     `SELECT id, player_id, mode, day::text AS day, puzzle_id, puzzle_number, status, box, snapshot, closed_by_reset
-     FROM games WHERE player_id = $1 AND mode = $2 AND day = $3`,
-    [playerId, mode, today],
+     FROM games WHERE player_id = $1 AND guild_id = $2 AND mode = $3 AND day = $4`,
+    [playerId, guildId, mode, today],
   );
   if (!game) {
     return presentGame({
@@ -137,11 +137,13 @@ export async function getGame(playerId: string, mode: Mode, now = new Date()): P
     [game.id],
   );
   const entries = rows.map((row) => ({ index: row.index, guess: row.guess, feedback: asFeedback(row.feedback) }));
-  return viewFor(sql(), game, entries, today, playerId);
+  return viewFor(sql(), game, entries, today, playerId, guildId);
 }
 
 export type GuessInput = {
   playerId: string;
+  /** Empty string for a direct message. */
+  guildId: string;
   mode: Mode;
   index: number;
   guess: string;
@@ -163,10 +165,10 @@ async function submitted(
   game: GameRow,
   entries: Entry[],
   today: string,
-  playerId: string,
+  input: GuessInput,
   refreshLive: boolean,
 ): Promise<SubmittedGuess> {
-  return { view: await viewFor(db, game, entries, today, playerId), refreshLive };
+  return { view: await viewFor(db, game, entries, today, input.playerId, input.guildId), refreshLive };
 }
 
 async function submitOnce(input: GuessInput): Promise<SubmittedGuess> {
@@ -184,16 +186,16 @@ async function submitOnce(input: GuessInput): Promise<SubmittedGuess> {
   return tx(async (db) => {
     let game = await db.one<GameRow>(
       `SELECT id, player_id, mode, day::text AS day, puzzle_id, puzzle_number, status, box, snapshot, closed_by_reset
-       FROM games WHERE player_id = $1 AND mode = $2 AND day = $3 FOR UPDATE`,
-      [input.playerId, input.mode, today],
+       FROM games WHERE player_id = $1 AND guild_id = $2 AND mode = $3 AND day = $4 FOR UPDATE`,
+      [input.playerId, input.guildId, input.mode, today],
     );
     if (!game) {
       if (input.index !== 0) throw new ApiError(409, "bad_index", "The first guess uses index 0.");
       game = await db.one<GameRow>(
-        `INSERT INTO games (player_id, mode, day, puzzle_id, puzzle_number, status, points, snapshot)
-         VALUES ($1, $2, $3, $4, $5, 'open', 0, $6::jsonb)
+        `INSERT INTO games (player_id, guild_id, mode, day, puzzle_id, puzzle_number, status, points, snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, 'open', 0, $7::jsonb)
          RETURNING id, player_id, mode, day::text AS day, puzzle_id, puzzle_number, status, box, snapshot, closed_by_reset`,
-        [input.playerId, input.mode, today, puzzle.id, puzzle.puzzle_number, JSON.stringify(asPayload(puzzle.payload))],
+        [input.playerId, input.guildId, input.mode, today, puzzle.id, puzzle.puzzle_number, JSON.stringify(asPayload(puzzle.payload))],
       );
       if (!game) throw new Error("game insert failed");
     }
@@ -204,13 +206,13 @@ async function submitOnce(input: GuessInput): Promise<SubmittedGuess> {
     const entries: Entry[] = rows.map((row) => ({ index: row.index, guess: row.guess, feedback: asFeedback(row.feedback) }));
     if (game.status !== "open") {
       if (input.index < entries.length && sameGuess(input.mode, entries[input.index].guess, input.guess)) {
-        return submitted(db, game, entries, today, input.playerId, false);
+        return submitted(db, game, entries, today, input, false);
       }
       throw new ApiError(409, "game_finished", "This game is already finished.");
     }
     if (input.index < entries.length) {
       if (sameGuess(input.mode, entries[input.index].guess, input.guess)) {
-        return submitted(db, game, entries, today, input.playerId, false);
+        return submitted(db, game, entries, today, input, false);
       }
       throw new ApiError(409, "bad_index", "That slot already has a different guess.");
     }
@@ -242,7 +244,7 @@ async function submitOnce(input: GuessInput): Promise<SubmittedGuess> {
       );
       game = { ...game, status: outcome.status, box: outcome.box };
     }
-    return submitted(db, game, next, today, input.playerId, firstStart || applied.finished);
+    return submitted(db, game, next, today, input, firstStart || applied.finished);
   });
 }
 

@@ -29,7 +29,7 @@ export async function shareCard(
   if (!isPng(bytes)) throw new ApiError(400, "invalid_guess", "The card must be a PNG.");
   if (!env("DISCORD_BOT_TOKEN")) throw new ApiError(500, "internal", "Something went wrong.");
   await noteLaunch(guildId, channelId);
-  const text = await shareTextFor(player.id, game, now);
+  const text = await shareTextFor(player.id, guildId, game, now);
   const discord = new DiscordApi();
   const credit = `Shared by ${player.display_name} (<@${player.discord_user_id}>)`;
   const message = await discord.uploadMessage(channelId, `${credit}\n${text}`, bytes, "bibdle.png");
@@ -41,13 +41,13 @@ export async function shareCard(
   return { share: "bot" as const, message_id: message.id };
 }
 
-async function shareTextFor(playerId: string, game: string, now: Date): Promise<string> {
+async function shareTextFor(playerId: string, guildId: string, game: string, now: Date): Promise<string> {
   const today = laDateString(now);
   if (game === "day") {
     const rows = await sql().all<{ mode: Mode; box: string; puzzle_number: number | null }>(
       `SELECT mode, box, puzzle_number FROM games
-       WHERE player_id = $1 AND day = $2 AND status IN ('solved', 'missed')`,
-      [playerId, today],
+       WHERE player_id = $1 AND guild_id = $2 AND day = $3 AND status IN ('solved', 'missed')`,
+      [playerId, guildId, today],
     );
     if (rows.length === 0) throw new ApiError(404, "not_found", "Finish a game before sharing.");
     const boxes = MODE_ORDER.map((mode) => rows.find((row) => row.mode === mode)?.box ?? "gray");
@@ -57,8 +57,8 @@ async function shareTextFor(playerId: string, game: string, now: Date): Promise<
   if (!mode) throw new ApiError(404, "not_found", "Unknown game.");
   const row = await sql().one<{ box: string; puzzle_number: number | null; id: string }>(
     `SELECT id, box, puzzle_number FROM games
-     WHERE player_id = $1 AND mode = $2 AND day = $3 AND status IN ('solved', 'missed')`,
-    [playerId, mode, today],
+     WHERE player_id = $1 AND guild_id = $2 AND mode = $3 AND day = $4 AND status IN ('solved', 'missed')`,
+    [playerId, guildId, mode, today],
   );
   if (!row?.box) throw new ApiError(404, "not_found", "Finish the game before sharing.");
   const guesses = await sql().all<{ index: number; guess: string; feedback: Feedback | string }>(

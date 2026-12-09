@@ -259,9 +259,13 @@ function practicePortraitPath(slug: string, token: string): string {
   return `${url.pathname}${url.search}`;
 }
 
+function dailyPortraitPath(slug: string, guildId: string): string {
+  return guildId ? `/api/game/${slug}/portrait?guild_id=${encodeURIComponent(guildId)}` : `/api/game/${slug}/portrait`;
+}
+
 export async function withPortrait(
   view: GameView,
-  input: { mode: Mode; payload: PuzzlePayload; practicePuzzleId?: string },
+  input: { mode: Mode; payload: PuzzlePayload; practicePuzzleId?: string; guildId?: string },
 ): Promise<GameView> {
   const reveal = view.reveal;
   if (view.status !== "finished" || !reveal) return view;
@@ -280,7 +284,7 @@ export async function withPortrait(
   const slug = publicMode(input.mode);
   const portrait_url = input.practicePuzzleId
     ? practicePortraitPath(slug, portraitToken(input.mode, input.practicePuzzleId))
-    : `/api/game/${slug}/portrait`;
+    : dailyPortraitPath(slug, input.guildId ?? "");
   return { ...view, reveal: { ...reveal, portrait_url } };
 }
 
@@ -304,13 +308,13 @@ async function imageFor(characterId: string | undefined): Promise<Response> {
   return webpResponse(bytes);
 }
 
-export async function dailyPortrait(playerId: string, mode: Mode): Promise<Response> {
+export async function dailyPortrait(playerId: string, guildId: string, mode: Mode): Promise<Response> {
   const today = laDateString(new Date());
   const puzzle = await sql().one(`SELECT 1 AS ok FROM puzzles WHERE mode = $1 AND day = $2`, [mode, today]);
   if (!puzzle) throw new ApiError(404, "not_found", "Not found.");
   const game = await sql().one<{ status: string; snapshot: PuzzlePayload | string }>(
-    `SELECT status, snapshot FROM games WHERE player_id = $1 AND mode = $2 AND day = $3`,
-    [playerId, mode, today],
+    `SELECT status, snapshot FROM games WHERE player_id = $1 AND guild_id = $2 AND mode = $3 AND day = $4`,
+    [playerId, guildId, mode, today],
   );
   if (!game || (game.status !== "solved" && game.status !== "missed")) {
     throw new ApiError(403, "not_finished", "Finish the game before opening its portrait.");

@@ -154,7 +154,7 @@ async function ownScoreboard(playerId: string, which: "today" | "yesterday"): Pr
   const today = laDateString(new Date());
   const day = which === "today" ? today : addDays(today, -1);
   const games = await sql().all<{ mode: string; box: string }>(
-    `SELECT mode, box FROM games WHERE player_id = $1 AND day = $2 AND status IN ('solved', 'missed')`,
+    `SELECT mode, box FROM games WHERE player_id = $1 AND guild_id = '' AND day = $2 AND status IN ('solved', 'missed')`,
     [playerId, day],
   );
   if (games.length === 0) return "You haven't finished a game that day.";

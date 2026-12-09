@@ -148,6 +148,34 @@ describe("daily game", () => {
     const seen = await api("POST", "/api/help-seen", { token });
     assert.equal(seen.json?.help_seen_at, "2020-01-01T00:00:00.000Z");
   });
+
+  it("keeps each server and direct messages separate", async () => {
+    await loadCorpus();
+    const { token, player, claims } = await signIn();
+    await sql().all(
+      `INSERT INTO session_guilds (session_id, guild_id, player_id) VALUES ($1, '999', $2)`,
+      [claims.sid, player.id],
+    );
+    const solved = await api("POST", "/api/game/classic/guess", { token, guild: "111", body: { index: 0, guess_id: ANSWER_ID } });
+    assert.equal(solved.json?.status, "finished");
+
+    const other = await api("GET", "/api/game/classic", { token, guild: "999" });
+    assert.notEqual(other.json?.status, "finished");
+    assert.deepEqual(other.json?.entries, []);
+    const otherDay = await api("GET", "/api/day", { token, guild: "999" });
+    assert.equal((otherDay.json?.games as Record<string, { status: string }>).classic.status, "not_started");
+    assert.deepEqual(otherDay.json?.streak, { daily: { current: 0, best: 0 } });
+    const otherBoard = await api("GET", "/api/scoreboard?day=today", { token, guild: "999" });
+    assert.deepEqual(otherBoard.json?.rows, []);
+
+    const direct = await api("GET", "/api/day", { token });
+    assert.equal((direct.json?.games as Record<string, { status: string }>).classic.status, "not_started");
+
+    const replay = await api("POST", "/api/game/classic/guess", { token, guild: "999", body: { index: 0, guess_id: ANSWER_ID } });
+    assert.equal(replay.json?.status, "finished");
+    const home = await api("GET", "/api/scoreboard?day=today", { token, guild: "111" });
+    assert.equal((home.json?.rows as unknown[]).length, 1);
+  });
 });
 
 describe("practice spoiler rule", () => {

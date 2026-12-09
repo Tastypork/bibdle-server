@@ -376,7 +376,7 @@ describe("bot channel posts", () => {
       // publishLiveEmbed skips the per-instance queue, so each call stands in for a separate function instance.
       const first = publishLiveEmbed("111", "222", now);
       await waitFor(() => posts === 1);
-      const solved = await api("POST", "/api/game/classic/guess", { token, body: { index: 0, guess_id: ANSWER_ID } });
+      const solved = await api("POST", "/api/game/classic/guess", { token, guild: "111", body: { index: 0, guess_id: ANSWER_ID } });
       assert.equal(solved.status, 200, solved.text);
       await publishLiveEmbed("111", "222", now);
       await publishLiveEmbed("111", "222", now);

@@ -45,7 +45,7 @@ That last slug is the only name for Scripture or Shakespeare. Path parameters, t
 
 The client runs the Embedded App SDK `authorize` with scopes `identify` and `guilds.members.read`, then sends `Authorization: Bearer <session_token>` on later calls. `guild_id` and `channel_id` are optional query or body fields.
 
-With no `guild_id` (a DM launch), the game is stored for the player and counts toward that player's streaks. It does not create a server scoreboard row, a leaderboard row, or a channel post. `POST /api/share` without `guild_id` returns `no_guild`.
+Games, streaks, shares, and portraits belong to one server: playing in one server does not finish, count, or show the game in another. With no `guild_id` (a DM launch), the game is stored in the player's separate direct-message space, with its own streaks. It does not create a server scoreboard row, a leaderboard row, or a channel post. `POST /api/share` without `guild_id` returns `no_guild`.
 
 ## Day
 

@@ -528,8 +528,8 @@ async function finish(playerId: string, day: string, box: string, points: number
     [day],
   );
   await sql().all(
-    `INSERT INTO games (player_id, mode, day, puzzle_id, puzzle_number, status, box, points, snapshot, finished_at)
-     VALUES ($1, 'classic', $2, $3, $4, 'solved', $5, $6, '{"kind":"classic"}'::jsonb, now())`,
+    `INSERT INTO games (player_id, guild_id, mode, day, puzzle_id, puzzle_number, status, box, points, snapshot, finished_at)
+     VALUES ($1, '111', 'classic', $2, $3, $4, 'solved', $5, $6, '{"kind":"classic"}'::jsonb, now())`,
     [playerId, day, puzzle?.id, puzzle?.puzzle_number, box, points],
   );
 }
