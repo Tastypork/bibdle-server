@@ -8,7 +8,8 @@ import { generateAgeIdentity, recipientStanzaTypes } from "../src/content/age.ts
 import { extractRecipient } from "../src/content/age.ts";
 import { decryptGzipped } from "../src/content/layout.ts";
 import { importDirectory, scheduleMinDays } from "../src/content/import.ts";
-import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, encryptParts, mergeContentParts, modeFilesFromParts, partsFromModeFiles } from "../src/content/layout.ts";
+import { CONTENT_CIPHERTEXT, GAME_CIPHERTEXT, encryptGzipped, encryptParts, mergeContentParts, modeFilesFromParts, partsFromModeFiles } from "../src/content/layout.ts";
+import { createHash } from "node:crypto";
 import { validateContent, type ModeFile } from "../src/content/validate.ts";
 import { ContentError } from "../src/errors.ts";
 import { sql } from "../src/db.ts";
@@ -66,6 +67,17 @@ describe("content validation", () => {
     );
   });
 
+  it("requires scheduled character answers to be in the pool", () => {
+    const fixture = buildCorpus({ ahead: 8 });
+    assert.throws(
+      () => validateContent(fixture.files, { today: fixture.today, minDays: 0, requirePool: true }),
+      (error) => error instanceof ContentError && /outside the character pool/.test(error.message) && !/Zedek|Nilo|Rim/.test(error.message),
+    );
+    const pooled = buildCorpus({ poolAnswers: true, ahead: 8 });
+    const result = validateContent(pooled.files, { today: pooled.today, minDays: 0, requirePool: true });
+    assert.equal(result.puzzles.some((puzzle) => puzzle.payload.kind === "classic"), true);
+  });
+
   it("checks quote and verse text against the referenced verse range", () => {
     const { today, files } = buildCorpus();
     const quote = files.find((file) => file.mode === "quote");
@@ -90,9 +102,150 @@ describe("content validation", () => {
       (error) => error instanceof ContentError && /does not equal the referenced verses/.test(error.message),
     );
   });
+
+  it("rejects trivia that names the answer and a quote speaker who shares the book", () => {
+    const named = buildCorpus();
+    const classic = named.files.find((file) => file.mode === "classic");
+    const pool = (classic?.puzzles as Array<Record<string, unknown>>).find((puzzle) => puzzle.id === "pool-classic");
+    if (!pool) throw new Error("missing fixture");
+    pool.trivia = "SYNTH-LINE mentions Poolia Fixture";
+    pool.display_name = "Yosef Fixture";
+    assert.throws(
+      () => validateContent(named.files, { today: named.today, minDays: 0 }),
+      (error) =>
+        error instanceof ContentError &&
+        error.problems.includes("pool-classic trivia names the answer") &&
+        !error.message.includes("Poolia") &&
+        !error.message.includes("Yosef") &&
+        !error.message.includes("SYNTH-LINE"),
+    );
+    const shown = buildCorpus();
+    const shownClassic = shown.files.find((file) => file.mode === "classic");
+    const shownPool = (shownClassic?.puzzles as Array<Record<string, unknown>>).find((puzzle) => puzzle.id === "pool-classic");
+    if (!shownPool) throw new Error("missing fixture");
+    shownPool.display_name = "Yosef Fixture";
+    shownPool.trivia = "SYNTH-LINE mentions Yosef Fixture";
+    assert.throws(
+      () => validateContent(shown.files, { today: shown.today, minDays: 0 }),
+      (error) =>
+        error instanceof ContentError &&
+        error.problems.includes("pool-classic trivia names the answer") &&
+        !error.message.includes("Yosef") &&
+        !error.message.includes("SYNTH-LINE"),
+    );
+
+    const quoted = buildCorpus();
+    const quote = quoted.files.find((file) => file.mode === "quote");
+    const census = quote?.census as Array<Record<string, unknown>>;
+    census.push({
+      id: "bookname-1",
+      name: "Samuel",
+      aliases: [],
+      gender: "Male",
+      first_ref: "Genesis 1:1",
+      testament: "Old",
+      prominence: 3,
+      classic_supportable_v2: false,
+    });
+    const kjv = quote?.kjv as { verses: Record<string, string> };
+    const line = "SYNTH-QUOTE pool rule line alpha bravo charlie delta";
+    kjv.verses["1 Samuel 1:1"] = line;
+    const seed = (quote?.puzzles as Array<Record<string, unknown>>).find((puzzle) => puzzle.id === "seed-quote");
+    if (!seed) throw new Error("missing fixture");
+    seed.speaker_id = "bookname-1";
+    seed.speaker_name = "Samuel";
+    seed.first_letter = "S";
+    seed.book = "1 Samuel";
+    seed.chapter = 1;
+    seed.ref = "1 Samuel 1:1";
+    seed.text = line;
+    seed.word_count = line.trim().split(/\s+/).filter(Boolean).length;
+    assert.throws(
+      () => validateContent(quoted.files, { today: quoted.today, minDays: 0 }),
+      (error) =>
+        error instanceof ContentError &&
+        error.problems.some((problem) => problem === "seed-quote quote speaker shares the book name") &&
+        !error.message.includes("Samuel"),
+    );
+  });
+
+  it("commits the classic trivia ciphertext without plaintext", async () => {
+    const bytes = await readFile("content/trivia.classic.json.gz.age");
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const superseded = new Set([
+      "703429a1736d548751526f2e0af031e4a5229a03fb2ae2335e4435e5143dee08",
+      "cd4330137ab2cdd3fe27b96b263b62d8c4ac000dcb5eb6d184a77c824f6a85d9",
+      "2212c866b49913a05e6dd5793264259ff4a7dc9e113da635f5d0269686a02dd4",
+    ]);
+    assert.equal(superseded.has(hash), false);
+    assert.equal(hash, "b127d1e39f0598eae00ef8ce878f52d91270628f4495f41c37aaaa616534e3b7");
+    assert.equal(Buffer.from(bytes).includes("classic_puzzle_lines"), false);
+    assert.equal(Buffer.from(bytes).includes("display_name"), false);
+    assert.equal(Buffer.from(bytes).includes("line_index"), false);
+    assert.deepEqual(recipientStanzaTypes(bytes), ["X25519"]);
+  });
 });
 
 describe("age round trip", () => {
+  it("stores only the recorded trivia line from ciphertext", async () => {
+    const { files } = buildCorpus();
+    const { identity, recipient } = await generateAgeIdentity();
+    const encrypted = await encryptParts(partsFromModeFiles(files), recipient);
+    const bundle = {
+      line_index_base: 0,
+      characters: [
+        {
+          character_id: "seedra-app",
+          display_name: "Seedra Fixture",
+          trivia: [
+            { text: "SYNTH-LINE-FIRST", refs: ["REF-SENTINEL-DO-NOT-STORE"] },
+            { text: "SYNTH-LINE-SECOND", refs: ["REF-SENTINEL-DO-NOT-STORE"] },
+          ],
+        },
+        {
+          character_id: "poolia-app",
+          display_name: "Poolia Fixture",
+          trivia: [
+            { text: "SYNTH-LINE-THIRD", refs: ["REF-SENTINEL-DO-NOT-STORE"] },
+            { text: "SYNTH-LINE-FOURTH", refs: ["REF-SENTINEL-DO-NOT-STORE"] },
+          ],
+        },
+      ],
+      classic_puzzle_lines: [
+        { puzzle_id: "seed-classic", batch: "m1", character_id: "seedra-1", trivia_character_id: "seedra-app", line_index: 0 },
+        { puzzle_id: "pool-classic", batch: "m1", character_id: "poolia-1", trivia_character_id: "poolia-app", line_index: 1 },
+      ],
+    };
+    const trivia = await encryptGzipped(Buffer.from(JSON.stringify(bundle)), recipient);
+    assert.equal(Buffer.from(trivia).includes("SYNTH-LINE-FIRST"), false);
+    assert.equal(Buffer.from(trivia).includes("REF-SENTINEL-DO-NOT-STORE"), false);
+    const dir = await mkdtemp(path.join(tmpdir(), "bibdle-trivia-"));
+    for (const name of CONTENT_CIPHERTEXT) await writeFile(path.join(dir, name), encrypted.get(name) as Uint8Array);
+    await writeFile(path.join(dir, "trivia.classic.json.gz.age"), trivia);
+    process.env.BIBDLE_PUZZLE_KEY = identity;
+    process.env.BIBDLE_SCHEDULE_MIN_DAYS = "0";
+    try {
+      await importDirectory(dir, { requirePool: false });
+    } finally {
+      delete process.env.BIBDLE_PUZZLE_KEY;
+      delete process.env.BIBDLE_SCHEDULE_MIN_DAYS;
+    }
+    const rows = await sql().all<{ id: string; payload: { trivia?: string; name?: string } }>(
+      "SELECT id, payload FROM puzzles WHERE mode = 'classic'",
+    );
+    const byId = new Map(rows.map((row) => [row.id, row.payload]));
+    assert.equal(byId.get("seed-classic")?.trivia, "SYNTH-LINE-FIRST");
+    assert.equal(byId.get("pool-classic")?.trivia, "SYNTH-LINE-FOURTH");
+    const stored = JSON.stringify(rows);
+    assert.equal(stored.includes("REF-SENTINEL-DO-NOT-STORE"), false);
+    assert.equal(stored.includes("SYNTH-LINE-SECOND"), false);
+    assert.equal(stored.includes("SYNTH-LINE-THIRD"), false);
+    assert.equal(stored.includes("classic_puzzle_lines"), false);
+    const unrecorded = rows.find((row) => row.payload.name === "Zedek Fixture");
+    assert.ok(unrecorded);
+    assert.equal(unrecorded.payload.trivia, undefined);
+  });
+
   it("encrypts the gzip layout with a throwaway key and imports it", async () => {
     const { files } = buildCorpus();
     const { identity, recipient } = await generateAgeIdentity();
@@ -108,7 +261,7 @@ describe("age round trip", () => {
     process.env.BIBDLE_PUZZLE_KEY = identity;
     process.env.BIBDLE_SCHEDULE_MIN_DAYS = "30";
     try {
-      await importDirectory(dir);
+      await importDirectory(dir, { requirePool: false });
     } finally {
       delete process.env.BIBDLE_PUZZLE_KEY;
       delete process.env.BIBDLE_SCHEDULE_MIN_DAYS;
@@ -186,7 +339,7 @@ describe("age round trip", () => {
 
 it("prints validate:plain codes without passage text", async () => {
   const valid = await mkdtemp(path.join(tmpdir(), "bibdle-plain-"));
-  await writePlainTree(valid, buildCorpus().files);
+  await writePlainTree(valid, buildCorpus({ poolAnswers: true }).files);
   const ok = spawnSync(process.execPath, ["--import", "tsx", "scripts/validate-plain.ts", valid], { encoding: "utf8" });
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(ok.stdout.includes(VERSE), false);
@@ -281,9 +434,9 @@ describe("multi-batch merge", () => {
     process.env.BIBDLE_PUZZLE_KEY = identity;
     process.env.BIBDLE_SCHEDULE_MIN_DAYS = "0";
     try {
-      await importDirectory(root);
+      await importDirectory(root, { requirePool: false });
       const once = await sql().one<{ count: number }>("SELECT count(*)::int AS count FROM puzzles");
-      await importDirectory(root);
+      await importDirectory(root, { requirePool: false });
       const twice = await sql().one<{ count: number }>("SELECT count(*)::int AS count FROM puzzles");
       assert.equal(Number(once?.count), result.puzzles.length);
       assert.equal(Number(twice?.count), Number(once?.count));

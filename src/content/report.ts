@@ -10,10 +10,18 @@ function codeFor(problem: string): string {
   if (problem.includes("split")) return "split";
   if (problem.includes("lines must")) return "lines";
   if (problem.includes("missing from the guess list")) return "guess_list";
+  if (problem.includes("outside the character pool")) return "outside_pool";
+  if (problem.includes("within 7 days")) return "repeat_gap";
+  if (problem.includes("shares a character")) return "same_day";
+  if (problem.includes("classic cycle")) return "classic_cycle";
   if (problem.includes("psalm title")) return "psalm_title";
   if (problem.includes("Duplicate puzzle ids")) return "duplicate_id";
   if (problem.includes("Duplicate schedule date")) return "duplicate_date";
   if (problem.includes("under the minimum")) return "horizon";
+  if (problem.includes("trivia names the answer")) return "trivia_name";
+  if (problem.includes("trivia must")) return "trivia";
+  if (problem.includes("trivia")) return "trivia";
+  if (problem.includes("quote speaker shares the book name")) return "quote_pool";
   return "other";
 }
 

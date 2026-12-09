@@ -1,14 +1,18 @@
 import { bookById } from "../content/books.ts";
+import { playerFacingName, poolById } from "../content/character-pool.ts";
 import { maxGuesses, publicMode, type Mode } from "../modes.ts";
 import { classicTiles, verseTile } from "./feedback.ts";
+import { firstLetterOf, letterMask } from "./letters.ts";
 import { resultLabel, scoreGame } from "./scoring.ts";
 import type {
+  ClassicPayload,
   Entry,
   Feedback,
   GameView,
   Hint,
   Prompt,
   PuzzlePayload,
+  QuotePayload,
   Reveal,
   TraitCharacter,
   TraitFeedback,
@@ -32,6 +36,7 @@ export function applyGuess(
   prior: Entry[],
   guess: string,
   characters: Map<string, TraitCharacter>,
+  personOf: (id: string) => string = (id) => id,
 ): Applied | Reject {
   const mode = payload.kind;
   if (alreadyFinished(mode, prior)) {
@@ -42,11 +47,15 @@ export function applyGuess(
     return { ok: false, code: "invalid_guess", message: "Choose a guess from the list." };
   }
 
-  if (mode !== "shakespeare" && prior.some((entry) => entry.guess === trimmed)) {
+  const repeated =
+    mode === "classic" || mode === "quote" || mode === "emoji"
+      ? prior.some((entry) => personOf(entry.guess) === personOf(trimmed))
+      : mode !== "shakespeare" && prior.some((entry) => entry.guess === trimmed);
+  if (repeated) {
     return { ok: false, code: "invalid_guess", message: "You already guessed that." };
   }
 
-  const feedback = feedbackFor(payload, trimmed, prior.length, characters);
+  const feedback = feedbackFor(payload, trimmed, prior.length, characters, personOf);
   if (!feedback) {
     return { ok: false, code: "invalid_guess", message: rejectionMessage(payload) };
   }
@@ -66,16 +75,24 @@ function rejectionMessage(payload: PuzzlePayload): string {
   return "That name is not on the list.";
 }
 
+function characterAnswer(payload: PuzzlePayload): string | null {
+  if (payload.kind === "classic" || payload.kind === "emoji") return payload.characterId;
+  if (payload.kind === "quote") return payload.speakerId;
+  return null;
+}
+
 function feedbackFor(
   payload: PuzzlePayload,
   guess: string,
   index: number,
   characters: Map<string, TraitCharacter>,
+  personOf: (id: string) => string,
 ): Feedback | null {
   if (payload.kind === "classic") {
-    const known = characters.has(guess) || guess === payload.characterId;
+    const answer = characterAnswer(payload) ?? "";
+    const known = characters.has(guess) || poolById(guess) !== undefined || personOf(guess) === personOf(answer);
     if (!known) return null;
-    const same = guess === payload.characterId;
+    const same = personOf(guess) === personOf(answer);
     const trait = characters.get(guess) ?? {
       id: guess,
       testament: null,
@@ -98,12 +115,16 @@ function feedbackFor(
     return { type: "classic", correct: same, traits };
   }
   if (payload.kind === "quote") {
-    if (!characters.has(guess) && guess !== payload.speakerId) return null;
-    return { type: "quote", correct: guess === payload.speakerId };
+    const answer = payload.speakerId;
+    const known = characters.has(guess) || poolById(guess) !== undefined || personOf(guess) === personOf(answer);
+    if (!known) return null;
+    return { type: "quote", correct: personOf(guess) === personOf(answer) };
   }
   if (payload.kind === "emoji") {
-    if (!characters.has(guess) && guess !== payload.characterId) return null;
-    return { type: "emoji", correct: guess === payload.characterId };
+    const answer = payload.characterId;
+    const known = characters.has(guess) || poolById(guess) !== undefined || personOf(guess) === personOf(answer);
+    if (!known) return null;
+    return { type: "emoji", correct: personOf(guess) === personOf(answer) };
   }
   if (payload.kind === "verse") {
     const book = bookById(guess);
@@ -128,16 +149,34 @@ function testamentLabel(value: string): string {
   return value.toLowerCase().startsWith("new") ? "New Testament" : "Old Testament";
 }
 
+function wrongAt(entries: Entry[], index: number): boolean {
+  return entries[index]?.feedback.correct === false;
+}
+
+function classicShown(payload: ClassicPayload): string {
+  return payload.displayName?.trim() || playerFacingName(payload.characterId, payload.name);
+}
+
+function quoteShown(payload: QuotePayload): string {
+  return payload.displayName?.trim() || playerFacingName(payload.speakerId, payload.speakerName);
+}
+
 export function hintsFor(payload: PuzzlePayload, entries: Entry[]): Hint[] {
   const wrong = wrongCount(entries);
   if (payload.kind === "classic") {
-    return wrong >= 4 ? [{ id: "first_letter", value: payload.firstLetter }] : [];
+    const count = [0, 2, 3].filter((index) => wrongAt(entries, index)).length;
+    if (count === 0) return [];
+    return [{ id: "letters", value: letterMask(classicShown(payload), count) }];
   }
   if (payload.kind === "quote") {
+    // Book still unlocks before the last guess, so the v0.9.22 pool rule stays.
     const hints: Hint[] = [];
-    if (wrong >= 1) hints.push({ id: "book", value: payload.book });
-    if (wrong >= 2) hints.push({ id: "chapter", value: String(payload.chapter) });
-    if (wrong >= 3) hints.push({ id: "first_letter", value: payload.firstLetter });
+    if (wrongAt(entries, 0)) {
+      const letter = firstLetterOf(quoteShown(payload));
+      if (letter) hints.push({ id: "first_letter", value: letter });
+    }
+    if (wrongAt(entries, 2)) hints.push({ id: "book", value: payload.book });
+    if (wrongAt(entries, 3)) hints.push({ id: "chapter", value: String(payload.chapter) });
     return hints;
   }
   if (payload.kind === "emoji") {
@@ -154,7 +193,10 @@ export function hintsFor(payload: PuzzlePayload, entries: Entry[]): Hint[] {
 }
 
 export function promptFor(payload: PuzzlePayload, entries: Entry[], finished: boolean): Prompt {
-  if (payload.kind === "classic") return { type: "none" };
+  if (payload.kind === "classic") {
+    const trivia = payload.trivia?.trim();
+    return { type: "classic", text: "Name the character", ...(trivia ? { trivia } : {}) };
+  }
   if (payload.kind === "quote" || payload.kind === "verse") return { type: "text", text: payload.text };
   if (payload.kind === "emoji") {
     const shown = finished ? payload.emoji.length : Math.min(payload.emoji.length, 1 + wrongCount(entries));
@@ -169,18 +211,18 @@ export function revealFor(payload: PuzzlePayload, entries: Entry[], finished: bo
   if (!finished) return undefined;
   if (payload.kind === "classic") {
     return {
-      answer: payload.name,
+      answer: classicShown(payload),
       ...(payload.reference ? { reference: payload.reference } : {}),
       description: payload.description,
       character_id: payload.characterId,
     };
   }
   if (payload.kind === "quote") {
-    return { answer: payload.speakerName, reference: payload.ref, character_id: payload.speakerId };
+    return { answer: quoteShown(payload), reference: payload.ref, character_id: payload.speakerId };
   }
   if (payload.kind === "emoji") {
     return {
-      answer: payload.name,
+      answer: playerFacingName(payload.characterId, payload.name),
       ...(payload.eventRef ? { reference: payload.eventRef } : {}),
       character_id: payload.characterId,
       emoji: payload.emoji,

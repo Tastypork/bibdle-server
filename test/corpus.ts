@@ -12,6 +12,8 @@ const SHAKESPEARE = `FAKE PROJECT GUTENBERG 100\n${BARD}\nEND FIXTURE\n`;
 
 export const ANSWER_ID = "zedek-1";
 export const ANSWER_NAME = "Zedek Fixture";
+export const ANSWER_TRIVIA = "SYNTH-TRIVIA carried a blue lantern across the yard.";
+export const SEED_TRIVIA = "SYNTH-TRIVIA kept count of round stones in a jar.";
 
 type Person = {
   id: string;
@@ -39,6 +41,39 @@ const people: Person[] = [
   { id: "poolia-1", name: "Poolia Fixture", aliases: [], gender: "Female", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: ["Mother"], tribe: "Judah", era: "Patriarchs", prominence: 3, supportable: true },
   { id: "ada-elder", name: "Ada", aliases: ["Adah"], gender: "Female", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: [], tribe: "", era: "", prominence: 3, supportable: false, label: "Ada, the elder" },
   { id: "ada-younger", name: "Ada", aliases: ["Adah"], gender: "Male", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: [], tribe: "", era: "", prominence: 3, supportable: false, label: "Ada, the younger" },
+  { id: "rim-1", name: "Rim Fixture", aliases: [], gender: "Female", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: ["Mother"], tribe: "Judah", era: "Patriarchs", prominence: 3, supportable: true },
+  { id: "sol-1", name: "Sol Fixture", aliases: [], gender: "Male", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: ["Prophet"], tribe: "Benjamin", era: "United kingdom", prominence: 3, supportable: true },
+  { id: "tam-1", name: "Tam Fixture", aliases: [], gender: "Male", firstRef: "Genesis 1:1", firstBook: "Genesis", testament: "Old", roles: ["Judge"], tribe: "Levi", era: "Conquest and judges", prominence: 3, supportable: true },
+];
+
+const FIXTURE_CAST = [ANSWER_ID, "nilo-1", "pim-1", "seedra-1", "poolia-1", "rim-1", "sol-1", "tam-1"];
+
+function poolPerson(id: string, name: string, gender: "Male" | "Female"): Person {
+  return {
+    id,
+    name,
+    aliases: [],
+    gender,
+    firstRef: "Genesis 1:1",
+    firstBook: "Genesis",
+    testament: "Old",
+    roles: gender === "Female" ? ["Mother"] : ["Prophet"],
+    tribe: "Judah",
+    era: "Patriarchs",
+    prominence: 1,
+    supportable: true,
+  };
+}
+
+const POOL_CAST = [
+  poolPerson("moses", "Moses", "Male"),
+  poolPerson("aaron", "Aaron", "Male"),
+  poolPerson("miriam", "Miriam", "Female"),
+  poolPerson("joshua", "Joshua", "Male"),
+  poolPerson("ruth", "Ruth", "Female"),
+  poolPerson("samuel", "Samuel", "Male"),
+  poolPerson("esther", "Esther", "Female"),
+  poolPerson("daniel", "Daniel", "Male"),
 ];
 
 function words(text: string): number {
@@ -88,6 +123,7 @@ function classicPuzzle(id: string, person: Person, practiceSeed: boolean) {
     },
     description: "FAKE-DESCRIPTION-SENTINEL",
     hint: "FAKE hint that names nobody",
+    ...(person.id === ANSWER_ID ? { trivia: ANSWER_TRIVIA } : person.id === "seedra-1" ? { trivia: SEED_TRIVIA } : {}),
     practice_seed: practiceSeed,
     source_batch: "fake-m1",
   };
@@ -100,6 +136,8 @@ export type CorpusOptions = {
   scripture?: "ok" | "mismatch" | "apostrophe" | "psalm-title";
   scheduleSeed?: boolean;
   disputedClassic?: boolean;
+  /** Schedule Classic, Quote, and Emoji on pool ids so import can require the 123. */
+  poolAnswers?: boolean;
 };
 
 export function buildCorpus(options: CorpusOptions = {}): { today: string; files: ModeFile[] } {
@@ -119,6 +157,17 @@ export function buildCorpus(options: CorpusOptions = {}): { today: string; files
     const answer = byId.get(ANSWER_ID);
     if (answer) answer.supportable = false;
   }
+  if (options.poolAnswers) {
+    for (const person of POOL_CAST) byId.set(person.id, { ...person, aliases: [], roles: [...person.roles] });
+  }
+  const cast = options.poolAnswers ? POOL_CAST.map((person) => person.id) : FIXTURE_CAST;
+  const todayIndex = dates.indexOf(today);
+  const personAt = (slot: number) => {
+    const index = ((slot % cast.length) + cast.length) % cast.length;
+    const person = byId.get(cast[index] ?? "");
+    if (!person) throw new Error("cast is missing a character");
+    return person;
+  };
   const curly = VERSE.replace("alpha", "don\u2019t");
   const straight = VERSE.replace("alpha", "don't");
   const verseOne = options.scripture === "apostrophe" ? curly : VERSE;
@@ -157,17 +206,21 @@ export function buildCorpus(options: CorpusOptions = {}): { today: string; files
     dates.forEach((date, index) => {
       const id = `${mode}-${date}`;
       const number = 1000 + index;
+      const slot = index - todayIndex;
+      const classicPerson = personAt(slot);
+      const quotePerson = personAt(slot + 3);
+      const emojiPerson = personAt(slot + 5);
       if (mode === "classic") {
-        const person = date === today ? byId.get(ANSWER_ID)! : date === yesterday ? byId.get("nilo-1")! : index % 5 === 0 ? byId.get(ANSWER_ID)! : byId.get("pim-1")!;
-        puzzles.push(classicPuzzle(id, person, false));
+        puzzles.push(classicPuzzle(id, classicPerson, false));
       } else if (mode === "quote") {
         puzzles.push({
           id, ref: "Genesis 1:1", book: "Genesis", chapter: 1, text: quoteText, word_count: words(quoteText),
-          speaker_id: ANSWER_ID, speaker_name: ANSWER_NAME, speaker_named_ref: "Genesis 1:1", first_letter: "Z", practice_seed: false,
+          speaker_id: quotePerson.id, speaker_name: quotePerson.name, speaker_named_ref: "Genesis 1:1",
+          first_letter: quotePerson.name.trim().charAt(0), practice_seed: false,
         });
       } else if (mode === "emoji") {
         puzzles.push({
-          id, character_id: ANSWER_ID, name: ANSWER_NAME, event_id: `evt-${id}`, event_ref: "Genesis 1:1",
+          id, character_id: emojiPerson.id, name: emojiPerson.name, event_id: `evt-${id}`, event_ref: "Genesis 1:1",
           event_summary: "FAKE-EVENT-SUMMARY-SENTINEL",
           emoji: [
             { emoji: "🌲", meaning: "FAKE-EMOJI-MEANING-SENTINEL tree" },
@@ -206,25 +259,36 @@ export function buildCorpus(options: CorpusOptions = {}): { today: string; files
     });
     const seedId = `seed-${mode}`;
     const poolId = `pool-${mode}`;
+    const classicSeed = personAt(options.poolAnswers ? 1 : 3);
+    const classicExtra = personAt(options.poolAnswers ? 2 : 4);
+    const quoteSeed = personAt(options.poolAnswers ? 5 : 1);
+    const quoteExtra = personAt(options.poolAnswers ? 6 : 2);
+    const emojiSeed = personAt(options.poolAnswers ? 4 : 5);
+    const emojiExtra = personAt(options.poolAnswers ? 7 : 5);
     if (mode === "classic") {
-      puzzles.push(classicPuzzle(seedId, byId.get("seedra-1")!, true));
-      puzzles.push(classicPuzzle(poolId, byId.get("poolia-1")!, false));
+      puzzles.push(classicPuzzle(seedId, classicSeed, true));
+      puzzles.push(classicPuzzle(poolId, classicExtra, false));
     } else if (mode === "quote") {
-      puzzles.push({ id: seedId, ref: "Genesis 1:2", book: "Genesis", chapter: 1, text: VERSE_TWO, word_count: words(VERSE_TWO), speaker_id: "nilo-1", speaker_name: "Nilo Fixture", speaker_named_ref: "Exodus 1:1", first_letter: "N", practice_seed: true });
-      puzzles.push({ id: poolId, ref: "Genesis 1:2", book: "Genesis", chapter: 1, text: VERSE_TWO, word_count: words(VERSE_TWO), speaker_id: "pim-1", speaker_name: "Pim Fixture", speaker_named_ref: "Matthew 1:1", first_letter: "P", practice_seed: false });
+      const quoteRow = (id: string, person: Person, seed: boolean) => ({
+        id, ref: "Genesis 1:2", book: "Genesis", chapter: 1, text: VERSE_TWO, word_count: words(VERSE_TWO),
+        speaker_id: person.id, speaker_name: person.name, speaker_named_ref: "Genesis 1:1",
+        first_letter: person.name.trim().charAt(0), practice_seed: seed,
+      });
+      puzzles.push(quoteRow(seedId, quoteSeed, true));
+      puzzles.push(quoteRow(poolId, quoteExtra, false));
     } else if (mode === "emoji") {
-      for (const [id, seed] of [[seedId, true], [poolId, false]] as const) {
-        puzzles.push({
-          id, character_id: "nilo-1", name: "Nilo Fixture", event_id: `evt-${id}`, event_ref: "Exodus 1:1",
-          event_summary: "FAKE-EVENT-SUMMARY-SENTINEL",
-          emoji: [
-            { emoji: "🌲", meaning: "FAKE tree" },
-            { emoji: "🔥", meaning: "FAKE fire" },
-            { emoji: "📜", meaning: "FAKE scroll" },
-          ],
-          hint: "FAKE hint", practice_seed: seed,
-        });
-      }
+      const emojiRow = (id: string, person: Person, seed: boolean) => ({
+        id, character_id: person.id, name: person.name, event_id: `evt-${id}`, event_ref: "Genesis 1:1",
+        event_summary: "FAKE-EVENT-SUMMARY-SENTINEL",
+        emoji: [
+          { emoji: "🌲", meaning: "FAKE tree" },
+          { emoji: "🔥", meaning: "FAKE fire" },
+          { emoji: "📜", meaning: "FAKE scroll" },
+        ],
+        hint: "FAKE hint", practice_seed: seed,
+      });
+      puzzles.push(emojiRow(seedId, emojiSeed, true));
+      puzzles.push(emojiRow(poolId, emojiExtra, false));
     } else if (mode === "verse") {
       for (const [id, seed] of [[seedId, true], [poolId, false]] as const) {
         puzzles.push({

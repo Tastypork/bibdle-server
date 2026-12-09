@@ -2,7 +2,7 @@
 
 HTTP API and Discord interactions for Bibdle, a KJV-only daily Bible guessing game. Discord is the daily game (slash commands and an Activity). The web app is unlimited practice and stores nothing.
 
-The API contract is [docs/api.md](docs/api.md) (v0.4). Game slugs are `classic`, `quote`, `emoji`, `verse`, and `scripture-or-shakespeare`.
+The API contract is [docs/api.md](docs/api.md) (v0.5). Game slugs are `classic`, `quote`, `emoji`, `verse`, and `scripture-or-shakespeare`.
 
 ## Stack
 

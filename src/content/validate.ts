@@ -1,9 +1,12 @@
 import { bookFromRef, bookNames, findBook } from "./books.ts";
+import { characterScheduleProblems, playerFacingName, poolCharacterFor, type ScheduledCharacter } from "./character-pool.ts";
 import { ContentError } from "../errors.ts";
 import { buildCharacterGuessList, type GuessSource } from "./guess-list.ts";
 import { MODES, parseMode, type Mode } from "../modes.ts";
 import { canonicalEra, canonicalRole } from "../game/traits.ts";
 import type { PuzzlePayload } from "../game/types.ts";
+import { quoteSpeakerSharesBook } from "./quote-pool.ts";
+import { mentionsAnswerName } from "./trivia.ts";
 
 export type ModeFile = {
   mode?: string;
@@ -223,7 +226,10 @@ function rejectTitle(text: string, kjv: Kjv, label: string, problems: string[]) 
   }
 }
 
-export function validateContent(files: ModeFile[], options: { today: string; minDays: number }): ValidatedContent {
+export function validateContent(
+  files: ModeFile[],
+  options: { today: string; minDays: number; requirePool?: boolean },
+): ValidatedContent {
   const problems: string[] = [];
   const warnings: string[] = [];
   let kjv: Kjv | undefined;
@@ -353,8 +359,6 @@ export function validateContent(files: ModeFile[], options: { today: string; min
     characters.set(raw.id, base);
   }
 
-  ensureDivine(characters);
-
   const imported: ImportedPuzzle[] = [];
   const scheduled = new Map<Mode, ScheduleItem[]>();
   const answerIds = new Map<Mode, Set<string>>();
@@ -442,6 +446,11 @@ export function validateContent(files: ModeFile[], options: { today: string; min
     }
   }
 
+  problems.push(...characterScheduleProblems(scheduleUses(imported, characters), {
+    requirePool: options.requirePool === true,
+    eligibleClassic: eligibleClassic(characters),
+  }));
+
   const horizon = Math.min(
     ...MODES.map((mode) => new Set((scheduled.get(mode) ?? []).filter((item) => item.day >= options.today).map((item) => item.day)).size),
   );
@@ -472,34 +481,44 @@ function censusLabelRef(raw: Record<string, unknown>): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function ensureDivine(characters: Map<string, CharacterDraft>) {
-  const hasName = (name: string) => [...characters.values()].some((character) => character.name.toLowerCase() === name.toLowerCase());
-  if (!characters.has("god") && !hasName("God")) {
-    characters.set("god", blankCharacter("god", "God", "Old"));
+function scheduleUses(puzzles: ImportedPuzzle[], characters: Map<string, CharacterDraft>): ScheduledCharacter[] {
+  const uses: ScheduledCharacter[] = [];
+  for (const puzzle of puzzles) {
+    if (puzzle.payload.kind !== "classic" && puzzle.payload.kind !== "quote" && puzzle.payload.kind !== "emoji") continue;
+    const characterId = puzzle.payload.kind === "quote" ? puzzle.payload.speakerId : puzzle.payload.characterId;
+    const storedName = puzzle.payload.kind === "quote" ? puzzle.payload.speakerName : puzzle.payload.name;
+    const character = characters.get(characterId);
+    uses.push({
+      puzzleId: puzzle.id,
+      mode: puzzle.payload.kind,
+      day: puzzle.day,
+      identity: {
+        id: character?.id ?? characterId,
+        name: character?.name ?? storedName,
+        aliases: character?.aliases ?? [],
+        label: character?.sameNameLabel,
+      },
+    });
   }
-  if (!characters.has("holy-ghost") && !hasName("Holy Ghost")) {
-    const holy = blankCharacter("holy-ghost", "Holy Ghost", "New");
-    holy.aliases = ["Holy Spirit"];
-    characters.set("holy-ghost", holy);
-  }
+  return uses;
 }
 
-function blankCharacter(id: string, name: string, testament: "Old" | "New"): CharacterDraft {
-  return {
-    id,
-    name,
-    aliases: [],
-    sameNameLabel: null,
-    testament,
-    firstBook: null,
-    roles: null,
-    tribe: null,
-    era: null,
-    gender: null,
-    classicSupportable: false,
-    disputed: false,
-    labelRef: null,
-  };
+function eligibleClassic(characters: Map<string, CharacterDraft>): Set<string> {
+  const ids = new Set<string>();
+  for (const character of characters.values()) {
+    if (!character.classicSupportable || character.disputed) continue;
+    if (!character.testament || !character.firstBook || !character.roles?.length || !character.tribe || !character.era || !character.gender) {
+      continue;
+    }
+    const pool = poolCharacterFor({
+      id: character.id,
+      name: character.name,
+      aliases: character.aliases,
+      label: character.sameNameLabel,
+    });
+    if (pool) ids.add(pool.id);
+  }
+  return ids;
 }
 
 function readSchedule(mode: Mode, raw: unknown, problems: string[]): ScheduleItem[] {
@@ -608,6 +627,8 @@ function readClassic(
   if (name && firstLetter.toUpperCase() !== name.trim().charAt(0).toUpperCase()) {
     problems.push(`${id} first_letter does not match the name`);
   }
+  const shown = displayNameOf(characterId, name, raw);
+  const trivia = triviaLine(id, raw.trivia, [name, shown, ...(character?.aliases ?? [])], problems);
   if (!character || !traits || !era || !testament || !gender || !firstBook || canonicalRoles.some((role) => !role)) {
     return undefined;
   }
@@ -629,8 +650,10 @@ function readClassic(
       kind: "classic",
       characterId,
       name,
+      displayName: shown,
       firstLetter: name.trim().charAt(0),
       description: typeof raw.description === "string" ? raw.description : "",
+      ...(trivia ? { trivia } : {}),
       reference: typeof traits.first_ref === "string" ? traits.first_ref : "",
       traits: {
         testament,
@@ -682,6 +705,10 @@ function readQuote(
   if (speakerName && firstLetter.toUpperCase() !== speakerName.trim().charAt(0).toUpperCase()) {
     problems.push(`${id} first_letter does not match the speaker`);
   }
+  const shown = displayNameOf(speakerId, speakerName, raw);
+  if (book && (quoteSpeakerSharesBook(speakerName, book.name) || quoteSpeakerSharesBook(shown, book.name))) {
+    problems.push(`${id} quote speaker shares the book name`);
+  }
   if (!character || !book || typeof raw.chapter !== "number" || !text) return undefined;
   return {
     id,
@@ -698,6 +725,7 @@ function readQuote(
       firstLetter: speakerName.trim().charAt(0),
       speakerId,
       speakerName,
+      displayName: shown,
       ref,
     },
   };
@@ -859,6 +887,26 @@ function readShakespeare(
     lockedAt: null,
     payload: { kind: "shakespeare", rounds },
   };
+}
+
+function displayNameOf(id: string, censusName: string, raw: Record<string, unknown>): string {
+  if (typeof raw.display_name === "string" && raw.display_name.trim()) return raw.display_name.trim();
+  return playerFacingName(id, censusName);
+}
+
+function triviaLine(id: string, value: unknown, names: string[], problems: string[]): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") {
+    problems.push(`${id} trivia must be a string`);
+    return undefined;
+  }
+  const line = value.trim();
+  if (!line) return undefined;
+  if (names.some((name) => mentionsAnswerName(line, name))) {
+    problems.push(`${id} trivia names the answer`);
+    return undefined;
+  }
+  return line;
 }
 
 function warnProminence(puzzles: ImportedPuzzle[], today: string, warnings: string[]) {

@@ -4,7 +4,7 @@ import { sql } from "../src/db.ts";
 import { eligibleIds } from "../src/game/practice.ts";
 import { readToken } from "../src/auth/tokens.ts";
 import { addDays } from "../src/time.ts";
-import { ANSWER_ID, ANSWER_NAME, loadCorpus } from "./corpus.ts";
+import { ANSWER_ID, ANSWER_NAME, ANSWER_TRIVIA, SEED_TRIVIA, loadCorpus } from "./corpus.ts";
 import { handleRequest } from "../src/api/router.ts";
 import { api, assertNoHidden, signIn, useDatabase } from "./harness.ts";
 
@@ -16,7 +16,12 @@ describe("daily game", () => {
     const { token } = await signIn();
     const early = await api("GET", "/api/game/classic", { token, guild: "111" });
     assert.equal(early.status, 200);
+    assert.equal((early.json?.prompt as { type?: string; text?: string; trivia?: string }).type, "classic");
+    assert.equal((early.json?.prompt as { text?: string }).text, "Name the character");
+    assert.equal((early.json?.prompt as { trivia?: string }).trivia, ANSWER_TRIVIA);
+    assert.deepEqual(early.json?.hints_unlocked, []);
     assert.equal(early.text.includes(ANSWER_NAME), false);
+    assert.equal(early.text.includes("displayName"), false);
     assert.equal(early.text.includes("FAKE-DESCRIPTION-SENTINEL"), false);
     assert.equal(early.text.includes("FAKE-EVENT-SUMMARY-SENTINEL"), false);
     assertNoHidden(early.json);
@@ -39,9 +44,11 @@ describe("daily game", () => {
     assert.equal(traits.era?.color, "yellow");
     assert.equal(traits.era?.arrow, "up");
     assert.equal(traits.people?.color, "yellow");
-    assert.equal((first.json?.prompt as { type: string }).type, "none");
+    assert.equal((first.json?.prompt as { type: string; trivia?: string }).type, "classic");
+    assert.equal((first.json?.prompt as { trivia?: string }).trivia, ANSWER_TRIVIA);
     assert.equal(first.text.includes(ANSWER_NAME), false);
-    assert.deepEqual((first.json?.hints_unlocked as unknown[]), []);
+    assert.equal(first.text.includes("Fixture"), false);
+    assert.deepEqual(first.json?.hints_unlocked, [{ id: "letters", value: "Z____ _______" }]);
 
     const again = await api("POST", "/api/game/classic/guess", {
       token,
@@ -71,8 +78,9 @@ describe("daily game", () => {
       assert.equal(response.status, 200, response.text);
     }
     const hinted = await api("GET", "/api/game/classic", { token, guild: "111" });
-    assert.deepEqual(hinted.json?.hints_unlocked, [{ id: "first_letter", value: "Z" }]);
+    assert.deepEqual(hinted.json?.hints_unlocked, [{ id: "letters", value: "Zed__ _______" }]);
     assert.equal(hinted.text.includes(ANSWER_NAME), false);
+    assert.equal(hinted.text.includes("Fixture"), false);
     const quo = (hinted.json?.entries as Array<{ guess: string; feedback: { traits: Record<string, { not_stated?: boolean }> } }>).find(
       (entry) => entry.guess === "quo-1",
     );
@@ -173,13 +181,21 @@ describe("practice spoiler rule", () => {
     });
     assert.equal(wrong.status, 200);
     assert.equal(wrong.json?.reveal, undefined);
-    assert.equal((wrong.json?.prompt as { type: string }).type, "none");
+    assert.equal((wrong.json?.prompt as { type: string; text?: string }).type, "classic");
+    assert.equal((wrong.json?.prompt as { text?: string }).text, "Name the character");
     assert.equal(wrong.json?.box, null);
     assert.equal(wrong.text.includes(ANSWER_NAME), false);
     const claims = readToken(practiceId, "practice");
-    const puzzle = await sql().one<{ payload: { characterId?: string } }>("SELECT payload FROM puzzles WHERE id = $1", [
-      claims?.puzzleId,
-    ]);
+    const puzzle = await sql().one<{ payload: { characterId?: string; name?: string; trivia?: string } }>(
+      "SELECT payload FROM puzzles WHERE id = $1",
+      [claims?.puzzleId],
+    );
+    const practiceName = puzzle?.payload.name ?? "";
+    assert.equal(practiceName.length > 0, true);
+    assert.equal(wrong.text.includes(practiceName), false);
+    assert.equal(wrong.text.includes("displayName"), false);
+    if (puzzle?.payload.trivia) assert.equal((wrong.json?.prompt as { trivia?: string }).trivia, puzzle.payload.trivia);
+    else assert.equal("trivia" in ((wrong.json?.prompt as object) ?? {}), false);
     const right = await api("POST", "/api/practice/classic/guess", {
       body: { practice_id: practiceId, entries: [{ guess_id: "quo-1" }], guess: puzzle?.payload.characterId },
     });
@@ -187,6 +203,95 @@ describe("practice spoiler rule", () => {
     assert.ok(right.json?.reveal);
     const games = await sql().one<{ count: number }>("SELECT count(*)::int AS count FROM games");
     assert.equal(Number(games?.count), 0);
+  });
+});
+
+describe("quote hints", () => {
+  it("serves first letter before the book and hides the speaker", async () => {
+    await loadCorpus();
+    const { token } = await signIn();
+    const start = await api("GET", "/api/game/quote", { token, guild: "111" });
+    assert.equal(start.status, 200);
+    assert.deepEqual(start.json?.hints_unlocked, []);
+    assert.equal(start.text.includes(ANSWER_NAME), false);
+    assert.equal(start.text.includes("Genesis"), false);
+    const first = await api("POST", "/api/game/quote/guess", {
+      token,
+      guild: "111",
+      body: { index: 0, guess_id: "nilo-1" },
+    });
+    assert.deepEqual(first.json?.hints_unlocked, [{ id: "first_letter", value: "S" }]);
+    assert.equal(first.text.includes("Seedra Fixture"), false);
+    assert.equal(first.text.includes("Genesis"), false);
+    const second = await api("POST", "/api/game/quote/guess", {
+      token,
+      guild: "111",
+      body: { index: 1, guess_id: "pim-1" },
+    });
+    assert.deepEqual(second.json?.hints_unlocked, [{ id: "first_letter", value: "S" }]);
+    assert.equal(second.text.includes("Genesis"), false);
+    const third = await api("POST", "/api/game/quote/guess", {
+      token,
+      guild: "111",
+      body: { index: 2, guess_id: "heb-1" },
+    });
+    assert.deepEqual(third.json?.hints_unlocked, [
+      { id: "first_letter", value: "S" },
+      { id: "book", value: "Genesis" },
+    ]);
+    assert.equal(third.text.includes("Seedra Fixture"), false);
+    assert.equal(third.json?.reveal, undefined);
+    const fourth = await api("POST", "/api/game/quote/guess", {
+      token,
+      guild: "111",
+      body: { index: 3, guess_id: "quo-1" },
+    });
+    assert.deepEqual(fourth.json?.hints_unlocked, [
+      { id: "first_letter", value: "S" },
+      { id: "book", value: "Genesis" },
+      { id: "chapter", value: "1" },
+    ]);
+    assert.equal(fourth.text.includes("Seedra Fixture"), false);
+    const solved = await api("POST", "/api/game/quote/guess", {
+      token,
+      guild: "111",
+      body: { index: 4, guess_id: "seedra-1" },
+    });
+    assert.equal((solved.json?.reveal as { answer?: string })?.answer, "Seedra Fixture");
+    assert.equal(solved.json?.hints_unlocked && (solved.json?.hints_unlocked as unknown[]).length, 3);
+  });
+});
+
+describe("practice classic lines", () => {
+  it("shows trivia only when that puzzle has a line, and hides the name", async () => {
+    const { today } = await loadCorpus();
+    const yesterday = addDays(today, -1);
+    const eligible = await eligibleIds("classic", today);
+    const only = async (id: string) => {
+      const seen = eligible.map((row) => row.id).filter((item) => item !== id);
+      const response = await api("POST", "/api/practice/classic/next", { body: { seen_ids: seen } });
+      assert.equal(response.status, 200, response.text);
+      const claims = readToken(String(response.json?.practice_id), "practice");
+      assert.equal(claims?.puzzleId, id);
+      return response;
+    };
+    const seed = await only("seed-classic");
+    assert.equal((seed.json?.prompt as { text?: string; trivia?: string }).text, "Name the character");
+    assert.equal((seed.json?.prompt as { trivia?: string }).trivia, SEED_TRIVIA);
+    assert.equal(seed.text.includes("Seedra Fixture"), false);
+    const seedGuess = await api("POST", "/api/practice/classic/guess", {
+      body: { practice_id: seed.json?.practice_id, entries: [], guess: "quo-1" },
+    });
+    assert.deepEqual(seedGuess.json?.hints_unlocked, [{ id: "letters", value: "S_____ _______" }]);
+    assert.equal(seedGuess.text.includes("Seedra Fixture"), false);
+    assert.equal(seedGuess.json?.reveal, undefined);
+    const plain = await only(`classic-${yesterday}`);
+    assert.equal("trivia" in ((plain.json?.prompt as object) ?? {}), false);
+    const plainGuess = await api("POST", "/api/practice/classic/guess", {
+      body: { practice_id: plain.json?.practice_id, entries: [], guess: "quo-1" },
+    });
+    assert.deepEqual(plainGuess.json?.hints_unlocked, [{ id: "letters", value: "T__ _______" }]);
+    assert.equal(plainGuess.text.includes("Tam Fixture"), false);
   });
 });
 
@@ -232,12 +337,31 @@ describe("guess list delivery", () => {
     const file = await api("GET", characters.url);
     assert.equal(file.headers.get("cache-control"), "public, max-age=31536000, immutable");
     const entries = file.json as unknown as Array<Record<string, unknown>>;
-    assert.ok(entries.some((entry) => entry.id === "god"));
-    assert.ok(entries.some((entry) => entry.id === ANSWER_ID));
+    assert.equal(entries.length, 123);
+    assert.equal(entries.some((entry) => entry.id === "god" || entry.id === "holy-ghost" || entry.id === ANSWER_ID), false);
+    assert.equal(entries.find((entry) => entry.id === "joseph")?.name, "Joseph");
+    assert.equal(entries.find((entry) => entry.id === "joseph-of-nazareth")?.name, "Joseph the Carpenter");
+    assert.equal(entries.find((entry) => entry.id === "joseph-of-arimathea")?.name, "Joseph of Arimathea");
     for (const entry of entries) {
+      assert.equal("same_name_label" in entry, false);
       assert.equal("prominence" in entry, false);
       assert.equal("practice_seed" in entry, false);
       assert.equal("traits" in entry, false);
+      assert.deepEqual(Object.keys(entry).sort(), ["aliases", "id", "name", "testament"]);
     }
+  });
+
+  it("accepts a pool id that is not in the census", async () => {
+    await loadCorpus();
+    const { token } = await signIn();
+    const guess = await api("POST", "/api/game/classic/guess", {
+      token,
+      guild: "111",
+      body: { index: 0, guess_id: "moses" },
+    });
+    assert.equal(guess.status, 200, guess.text);
+    const traits = (guess.json?.entries as Array<{ feedback: { traits: Record<string, { not_stated?: boolean }> } }>)[0].feedback.traits;
+    assert.equal(traits.people?.not_stated, true);
+    assert.equal(guess.text.includes(ANSWER_NAME), false);
   });
 });
