@@ -1,0 +1,474 @@
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Resvg, initWasm } from "@resvg/resvg-wasm";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+/** Logical pixels. The PNG is this layout multiplied by CHANNEL_IMAGE_SCALE. */
+const PAD_X = 32;
+const PAD_Y = 22;
+const TITLE_SIZE = 28;
+const TITLE_GAP = 18;
+const AVATAR = 80;
+const AVATAR_GAP = 12;
+const BOX = 28;
+const BOX_GAP = 6;
+const PANEL_GAP_X = 20;
+const PANEL_GAP_Y = 18;
+const COLUMNS = 4;
+const TITLE_ONLY_INNER = 300;
+
+export const CHANNEL_IMAGE_SCALE = 2;
+export const CHANNEL_IMAGE_FILENAME = "bibdle.png";
+
+export const CHANNEL_PALETTE = {
+  background: "#1a1428",
+  title: "#f4ead2",
+  rule: "#e7d7a8",
+  ring: "#e7d7a8",
+  green: "#1f8a5b",
+  yellow: "#e0b045",
+  orange: "#e07a32",
+  red: "#c84545",
+  gray: "#3c3654",
+  marker: "#f3e2b3",
+} as const;
+
+const PLACEHOLDERS = ["#5c4d8a", "#2f6f6a", "#8a5a3b", "#3d5a80", "#6b3f5b", "#3f6b4a"] as const;
+
+export type ChannelPlayer = {
+  discordUserId: string;
+  avatarUrl: string | null;
+  boxes: readonly string[];
+  inProgress: readonly boolean[];
+};
+
+export type ChannelCard = {
+  puzzleNumber: number | null;
+  players: readonly ChannelPlayer[];
+};
+
+export type ChannelImageBox = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** A point on the fill, away from the color-blind mark and the in-progress pip. */
+  fillX: number;
+  fillY: number;
+  marker: { cx: number; cy: number };
+};
+
+export type ChannelImagePanel = {
+  avatar: { cx: number; cy: number; r: number };
+  boxes: ChannelImageBox[];
+};
+
+export type ChannelImageLayout = {
+  width: number;
+  height: number;
+  columns: number;
+  rows: number;
+  titleOnly: boolean;
+  title: { x: number; y: number; size: number };
+  panels: ChannelImagePanel[];
+};
+
+export type AvatarLoader = (url: string) => Promise<Uint8Array | null>;
+
+type Renderer = (card: ChannelCard) => Promise<Uint8Array>;
+
+let rendererOverride: Renderer | null = null;
+let avatarLoader: AvatarLoader = fetchAvatar;
+let wasmReady: Promise<void> | undefined;
+let fontCache: Uint8Array | undefined;
+
+export function setChannelImageRenderer(renderer: Renderer | null): void {
+  rendererOverride = renderer;
+}
+
+export function setAvatarLoader(loader: AvatarLoader | null): void {
+  avatarLoader = loader ?? fetchAvatar;
+}
+
+export function channelTitle(puzzleNumber: number | null): string {
+  const number =
+    typeof puzzleNumber === "number" && Number.isInteger(puzzleNumber) && puzzleNumber >= 0
+      ? String(puzzleNumber)
+      : "?";
+  return `Bibdle No. ${number}`;
+}
+
+/** Discord's default avatar index: (user id >> 22) % 6. Non-numeric ids use 0. */
+export function defaultAvatarIndex(userId: string): number {
+  if (!/^\d+$/.test(userId)) return 0;
+  try {
+    const index = Number((BigInt(userId) >> 22n) % 6n);
+    return index >= 0 && index <= 5 ? index : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function defaultAvatarUrl(userId: string): string {
+  return `https://cdn.discordapp.com/embed/avatars/${defaultAvatarIndex(userId)}.png`;
+}
+
+/** Initial avatar URLs we are willing to request. Redirects are checked separately. */
+export function isDiscordAvatarUrl(value: string): boolean {
+  return avatarHostAllowed(value, true);
+}
+
+export function placeholderColor(userId: string): string {
+  let hash = 0;
+  for (const char of userId) hash = (Math.imul(hash, 33) + char.charCodeAt(0)) >>> 0;
+  return PLACEHOLDERS[hash % PLACEHOLDERS.length] ?? PLACEHOLDERS[0];
+}
+
+export function channelImageLayout(panelCount: number, minInnerWidth = 0): ChannelImageLayout {
+  const count = Math.max(0, panelCount);
+  const boxRow = 5 * BOX + 4 * BOX_GAP;
+  const panelW = Math.max(AVATAR, boxRow);
+  const panelH = AVATAR + AVATAR_GAP + BOX;
+  const columns = count === 0 ? 0 : Math.min(COLUMNS, count);
+  const rows = count === 0 ? 0 : Math.ceil(count / COLUMNS);
+  const gridW = columns === 0 ? 0 : columns * panelW + (columns - 1) * PANEL_GAP_X;
+  const inner = Math.max(gridW, minInnerWidth, count === 0 ? TITLE_ONLY_INNER : 0);
+  const width = PAD_X * 2 + inner;
+  const titleBaseline = PAD_Y + Math.round(TITLE_SIZE * 0.82);
+  const panelsTop = titleBaseline + (count === 0 ? 0 : TITLE_GAP);
+  const panelsH = rows === 0 ? 0 : rows * panelH + (rows - 1) * PANEL_GAP_Y;
+  const bottomPad = count === 0 ? PAD_Y + 10 : PAD_Y;
+  const height = panelsTop + panelsH + bottomPad;
+  const gridX = PAD_X + (inner - gridW) / 2;
+  const panels: ChannelImagePanel[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const column = index % COLUMNS;
+    const row = Math.floor(index / COLUMNS);
+    const x = gridX + column * (panelW + PANEL_GAP_X);
+    const y = panelsTop + row * (panelH + PANEL_GAP_Y);
+    const boxesX = x + (panelW - boxRow) / 2;
+    const boxesY = y + AVATAR + AVATAR_GAP;
+    const boxes: ChannelImageBox[] = [];
+    for (let box = 0; box < 5; box += 1) {
+      const boxX = boxesX + box * (BOX + BOX_GAP);
+      boxes.push({
+        x: boxX,
+        y: boxesY,
+        w: BOX,
+        h: BOX,
+        fillX: boxX + 4,
+        fillY: boxesY + BOX * 0.5,
+        marker: { cx: boxX + BOX * 0.8, cy: boxesY + BOX * 0.2 },
+      });
+    }
+    panels.push({
+      avatar: { cx: x + panelW / 2, cy: y + AVATAR / 2, r: AVATAR / 2 },
+      boxes,
+    });
+  }
+  return {
+    width,
+    height,
+    columns,
+    rows,
+    titleOnly: count === 0,
+    title: { x: width / 2, y: titleBaseline, size: TITLE_SIZE },
+    panels,
+  };
+}
+
+export async function renderChannelImage(card: ChannelCard): Promise<Uint8Array> {
+  if (rendererOverride) return rendererOverride(card);
+  const rendered = await renderChannelCard(card);
+  return rendered.png;
+}
+
+export async function renderChannelCard(card: ChannelCard): Promise<{ png: Uint8Array; layout: ChannelImageLayout }> {
+  await ensureWasm();
+  const title = channelTitle(card.puzzleNumber);
+  const minInner = Math.ceil((await measureTitle(title)) + 8);
+  const layout = channelImageLayout(card.players.length, minInner);
+  const images = new Map<string, Uint8Array>();
+  const avatars: Array<Uint8Array | null> = [];
+  for (let index = 0; index < card.players.length; index += 1) {
+    const player = card.players[index];
+    const bytes = player ? await loadAvatar(player) : null;
+    avatars.push(bytes);
+    if (bytes) images.set(avatarHref(index), bytes);
+  }
+  const svg = cardSvg(layout, title, card.players, avatars);
+  const resvg = new Resvg(svg, {
+    fitTo: { mode: "zoom", value: CHANNEL_IMAGE_SCALE },
+    font: {
+      fontBuffers: [fontBytes().slice()],
+      defaultFontFamily: "Inter",
+      sansSerifFamily: "Inter",
+    },
+    textRendering: 1,
+    shapeRendering: 2,
+  });
+  try {
+    const pending = new Set(resvg.imagesToResolve() as string[]);
+    for (const [href, bytes] of images) {
+      if (!pending.has(href)) {
+        const error = new Error("channel image avatar was not attached");
+        error.name = "ChannelImageError";
+        throw error;
+      }
+      resvg.resolveImage(href, bytes);
+    }
+    const rendered = resvg.render();
+    try {
+      const png = rendered.asPng();
+      if (!isPng(png)) {
+        const error = new Error("channel image was not a png");
+        error.name = "ChannelImageError";
+        throw error;
+      }
+      return { png, layout };
+    } finally {
+      rendered.free();
+    }
+  } finally {
+    resvg.free();
+  }
+}
+
+function avatarHostAllowed(value: string, initial: boolean): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return false;
+  if (url.port !== "" && url.port !== "443") return false;
+  const host = url.hostname.toLowerCase();
+  if (initial) {
+    if (host !== "cdn.discordapp.com") return false;
+    return url.pathname.startsWith("/avatars/") || url.pathname.startsWith("/embed/avatars/");
+  }
+  return host === "cdn.discordapp.com" || host === "media.discordapp.net";
+}
+
+function sizedAvatar(url: string): string {
+  const parsed = new URL(url);
+  parsed.searchParams.set("size", "128");
+  return parsed.toString();
+}
+
+async function loadAvatar(player: ChannelPlayer): Promise<Uint8Array | null> {
+  const custom = player.avatarUrl && isDiscordAvatarUrl(player.avatarUrl) ? sizedAvatar(player.avatarUrl) : null;
+  if (custom) {
+    const bytes = await avatarLoader(custom);
+    if (bytes && isPng(bytes)) return bytes;
+  }
+  const fallback = await avatarLoader(sizedAvatar(defaultAvatarUrl(player.discordUserId)));
+  if (fallback && isPng(fallback)) return fallback;
+  return null;
+}
+
+async function fetchAvatar(url: string): Promise<Uint8Array | null> {
+  let current = url;
+  for (let hop = 0; hop < 3; hop += 1) {
+    if (!avatarHostAllowed(current, hop === 0)) return null;
+    let response: Response;
+    try {
+      response = await globalThis.fetch(current, { redirect: "manual", signal: AbortSignal.timeout(4_000) });
+    } catch {
+      return null;
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) return null;
+      current = new URL(location, current).toString();
+      continue;
+    }
+    if (!response.ok) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!isPng(bytes) || bytes.byteLength > 1_000_000) return null;
+    return bytes;
+  }
+  return null;
+}
+
+function isPng(bytes: Uint8Array): boolean {
+  return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+}
+
+function avatarHref(index: number): string {
+  return `https://bibdle.invalid/avatars/${index}.png`;
+}
+
+async function measureTitle(text: string): Promise<number> {
+  const svg = `<svg width="1200" height="80" xmlns="http://www.w3.org/2000/svg"><text x="0" y="56" font-family="Inter" font-size="${TITLE_SIZE}">${escapeXml(text)}</text></svg>`;
+  const resvg = new Resvg(svg, {
+    font: { fontBuffers: [fontBytes().slice()], defaultFontFamily: "Inter", sansSerifFamily: "Inter" },
+  });
+  try {
+    const box = resvg.getBBox();
+    const width = box && box.width > 0 ? box.width : text.length * TITLE_SIZE * 0.62;
+    box?.free();
+    return width;
+  } finally {
+    resvg.free();
+  }
+}
+
+function cardSvg(
+  layout: ChannelImageLayout,
+  title: string,
+  players: readonly ChannelPlayer[],
+  avatars: ReadonlyArray<Uint8Array | null>,
+): string {
+  const clips: string[] = [];
+  const body: string[] = [];
+  body.push(`<rect width="${num(layout.width)}" height="${num(layout.height)}" fill="${CHANNEL_PALETTE.background}"/>`);
+  body.push(
+    `<text x="${num(layout.title.x)}" y="${num(layout.title.y)}" text-anchor="middle" font-family="Inter" font-size="${TITLE_SIZE}" fill="${CHANNEL_PALETTE.title}">${escapeXml(title)}</text>`,
+  );
+  const ruleY = layout.title.y + 8;
+  body.push(
+    `<line x1="${PAD_X}" y1="${num(ruleY)}" x2="${num(layout.width - PAD_X)}" y2="${num(ruleY)}" stroke="${CHANNEL_PALETTE.rule}" stroke-width="1" opacity="0.55"/>`,
+  );
+  layout.panels.forEach((panel, index) => {
+    const player = players[index];
+    const bytes = avatars[index];
+    const placeholder = placeholderColor(player?.discordUserId ?? String(index));
+    const { cx, cy, r } = panel.avatar;
+    body.push(`<circle cx="${num(cx)}" cy="${num(cy)}" r="${num(r)}" fill="${bytes ? "#241c33" : placeholder}"/>`);
+    if (bytes) {
+      clips.push(`<clipPath id="av${index}"><circle cx="${num(cx)}" cy="${num(cy)}" r="${num(r)}"/></clipPath>`);
+      body.push(
+        `<image href="${avatarHref(index)}" x="${num(cx - r)}" y="${num(cy - r)}" width="${num(r * 2)}" height="${num(r * 2)}" clip-path="url(#av${index})" preserveAspectRatio="xMidYMid slice"/>`,
+      );
+    }
+    body.push(
+      `<circle cx="${num(cx)}" cy="${num(cy)}" r="${num(r)}" fill="none" stroke="${CHANNEL_PALETTE.ring}" stroke-width="3"/>`,
+    );
+    panel.boxes.forEach((box, boxIndex) => {
+      const color = boxColor(player?.boxes[boxIndex] ?? "gray");
+      const inProgress = color === "gray" && player?.inProgress[boxIndex] === true;
+      const fill = CHANNEL_PALETTE[color];
+      body.push(
+        `<rect x="${num(box.x)}" y="${num(box.y)}" width="${BOX}" height="${BOX}" rx="6" fill="${fill}"${color === "gray" ? ' stroke="#6e6888" stroke-width="1.5"' : ""}/>`,
+      );
+      body.push(boxMark(color, box, inProgress));
+    });
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?><svg width="${num(layout.width)}" height="${num(layout.height)}" viewBox="0 0 ${num(layout.width)} ${num(layout.height)}" xmlns="http://www.w3.org/2000/svg">${clips.length ? `<defs>${clips.join("")}</defs>` : ""}${body.join("")}</svg>`;
+}
+
+function boxColor(box: string): "green" | "yellow" | "orange" | "red" | "gray" {
+  if (box === "green" || box === "yellow" || box === "orange" || box === "red" || box === "gray") return box;
+  return "gray";
+}
+
+function boxMark(color: "green" | "yellow" | "orange" | "red" | "gray", box: ChannelImageBox, inProgress: boolean): string {
+  const x = box.x;
+  const y = box.y;
+  const cx = x + BOX / 2;
+  const cy = y + BOX / 2;
+  if (color === "green") {
+    return `<path d="M${num(x + BOX * 0.26)} ${num(y + BOX * 0.52)} L${num(x + BOX * 0.44)} ${num(y + BOX * 0.7)} L${num(x + BOX * 0.76)} ${num(y + BOX * 0.32)}" fill="none" stroke="#f7fff9" stroke-width="${num(BOX * 0.12)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  }
+  if (color === "yellow") {
+    return `<circle cx="${num(cx)}" cy="${num(cy)}" r="${num(BOX * 0.16)}" fill="#3a2c10"/>`;
+  }
+  if (color === "orange") {
+    return `<polygon points="${num(cx)},${num(y + BOX * 0.28)} ${num(x + BOX * 0.72)},${num(cy)} ${num(cx)},${num(y + BOX * 0.72)} ${num(x + BOX * 0.28)},${num(cy)}" fill="#3a220f"/>`;
+  }
+  if (color === "red") {
+    const left = x + BOX * 0.3;
+    const right = x + BOX * 0.7;
+    const top = y + BOX * 0.3;
+    const bottom = y + BOX * 0.7;
+    return `<path d="M${num(left)} ${num(top)} L${num(right)} ${num(bottom)} M${num(right)} ${num(top)} L${num(left)} ${num(bottom)}" fill="none" stroke="#fff6f4" stroke-width="${num(BOX * 0.11)}" stroke-linecap="round"/>`;
+  }
+  if (inProgress) {
+    return `<circle cx="${num(box.marker.cx)}" cy="${num(box.marker.cy)}" r="${num(BOX * 0.14)}" fill="${CHANNEL_PALETTE.marker}"/>`;
+  }
+  return "";
+}
+
+function num(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+}
+
+function escapeXml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    if (char === "&") return "&amp;";
+    if (char === "<") return "&lt;";
+    if (char === ">") return "&gt;";
+    if (char === '"') return "&quot;";
+    return "&apos;";
+  });
+}
+
+async function ensureWasm(): Promise<void> {
+  if (!wasmReady) {
+    wasmReady = initWasm(readFirst(wasmPaths())).catch((error: unknown) => {
+      wasmReady = undefined;
+      throw error;
+    });
+  }
+  await wasmReady;
+}
+
+function fontBytes(): Uint8Array {
+  if (!fontCache) fontCache = new Uint8Array(readFirst(fontPaths()));
+  return fontCache;
+}
+
+function wasmPaths(): string[] {
+  const relative = join("assets", "resvg", "resvg.wasm");
+  const paths = [...walkUp(here, relative), ...assetRoots().map((root) => join(root, relative))];
+  try {
+    paths.push(createRequire(import.meta.url).resolve("@resvg/resvg-wasm/index_bg.wasm"));
+  } catch {
+    // The published function includes assets/resvg/resvg.wasm. The package copy is a local fallback.
+  }
+  for (const root of assetRoots()) {
+    paths.push(join(root, "node_modules/@resvg/resvg-wasm/index_bg.wasm"));
+  }
+  return paths;
+}
+
+function fontPaths(): string[] {
+  const relative = join("assets", "fonts", "Inter-SemiBold.ttf");
+  return [...walkUp(here, relative), ...assetRoots().map((root) => join(root, relative))];
+}
+
+function assetRoots(): string[] {
+  const roots = [process.cwd(), process.env.LAMBDA_TASK_ROOT];
+  return roots.filter((root): root is string => typeof root === "string" && root.length > 0);
+}
+
+function walkUp(start: string, relative: string): string[] {
+  const paths: string[] = [];
+  let dir = start;
+  for (let hop = 0; hop < 6; hop += 1) {
+    paths.push(join(dir, relative));
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return paths;
+}
+
+function readFirst(paths: string[]): Buffer {
+  for (const path of paths) {
+    try {
+      return readFileSync(path);
+    } catch {
+      // The font and wasm sit next to the source in tests and in the function bundle on Netlify.
+    }
+  }
+  const error = new Error("channel image asset missing");
+  error.name = "ChannelImageError";
+  throw error;
+}

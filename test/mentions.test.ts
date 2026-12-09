@@ -222,13 +222,14 @@ describe("silent mentions", () => {
         }),
       );
       assert.equal(shared.status, 200, await shared.clone().text());
-      const uploads = mock.hits.filter((hit) => hit.body.includes("payload_json"));
+      const uploads = mock.hits.filter((hit) => hit.body.includes("payload_json") && hit.body.includes("Shared by"));
       assert.equal(uploads.length, 1);
       const card = messageBody(uploads[0]?.body ?? "");
       assertSilent(card);
       assert.match(String(card.content), /Shared by Ada <@&123> @everyone @here/);
       assert.match(String(card.content), /<@user-1>/);
-      for (const hit of mock.hits.filter((item) => item.body.trim().startsWith("{"))) {
+      for (const hit of mock.hits) {
+        if (!hit.body.includes("payload_json") && !hit.body.trim().startsWith("{")) continue;
         assertSilent(messageBody(hit.body));
       }
     } finally {

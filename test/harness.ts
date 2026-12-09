@@ -3,7 +3,15 @@ import { after, before, beforeEach } from "node:test";
 import { newSession, readToken } from "../src/auth/tokens.ts";
 import { ensureMembership, upsertPlayer } from "../src/auth/players.ts";
 import { closePool, ensureMigrated, sql } from "../src/db.ts";
+import { setAvatarLoader, setChannelImageRenderer } from "../src/discord/channel-image.ts";
 import { handleRequest } from "../src/api/router.ts";
+
+/** 1×1 PNG so channel-image tests do not fetch Discord avatars. */
+const TINY_PNG = Uint8Array.from([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196,
+  137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 216, 98, 227, 246, 31, 0, 5, 20, 2, 54, 21, 188, 41, 130, 0, 0, 0, 0,
+  73, 69, 78, 68, 174, 66, 96, 130,
+]);
 
 export function useDatabase(): void {
   before(async () => {
@@ -15,6 +23,8 @@ export function useDatabase(): void {
   });
 
   beforeEach(async () => {
+    setChannelImageRenderer(null);
+    setAvatarLoader(async () => TINY_PNG);
     await sql().all(
       `TRUNCATE guesses, games, summary_posts, live_embeds, session_guilds, memberships, puzzles, characters, content_imports, command_registrations, players, guilds RESTART IDENTITY CASCADE`,
     );

@@ -20,7 +20,7 @@ Secrets come only from the environment. `.env` is gitignored. Copy `.env.example
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `DISCORD_BOT_TOKEN` | yes, for channel posts | Bot token for embeds, the daily summary, and share uploads. Interaction follow-ups use the interaction token. |
+| `DISCORD_BOT_TOKEN` | yes, for channel posts | Bot token for the live channel image, the daily summary, and share uploads. Interaction follow-ups use the interaction token. |
 | `DISCORD_PUBLIC_KEY` | yes | Hex public key. Every interaction is signature-checked. |
 | `DISCORD_CLIENT_SECRET` | yes, for Activity login | OAuth client secret. Scopes are `identify` and `guilds.members.read`. |
 | `BIBDLE_PUZZLE_KEY` | yes, to import puzzles | age identity (`AGE-SECRET-KEY-1...`). Never committed. |

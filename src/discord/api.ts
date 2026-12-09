@@ -86,6 +86,28 @@ export function silenceMentions(body: unknown): unknown {
   return record;
 }
 
+function fileForm(payload: unknown, file: Uint8Array, filename: string): FormData {
+  const description = attachmentDescription(payload);
+  const record =
+    payload && typeof payload === "object" && !Array.isArray(payload) ? { ...(payload as Record<string, unknown>) } : {};
+  record.attachments = [{ id: 0, filename, ...(description ? { description } : {}) }];
+  const form = new FormData();
+  form.set("payload_json", JSON.stringify(record));
+  form.set("files[0]", new Blob([Buffer.from(file)], { type: "image/png" }), filename);
+  return form;
+}
+
+function attachmentDescription(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const attachments = (payload as { attachments?: unknown }).attachments;
+  const first = Array.isArray(attachments) ? attachments[0] : undefined;
+  if (!first || typeof first !== "object" || Array.isArray(first)) return undefined;
+  const description = (first as { description?: unknown }).description;
+  if (typeof description !== "string") return undefined;
+  const trimmed = description.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 1024) : undefined;
+}
+
 function silentForm(form: FormData): FormData {
   const next = new FormData();
   let payload: unknown = {};
@@ -284,11 +306,49 @@ export class DiscordApi {
     return this.botMessage("PATCH", `/channels/${channelId}/messages/${messageId}`, { json: body });
   }
 
+  async createChannelFile(
+    channelId: string,
+    body: unknown,
+    file: Uint8Array,
+    filename: string,
+  ): Promise<BotMessageResult> {
+    return this.botMessage("POST", `/channels/${channelId}/messages`, { form: fileForm(body, file, filename) });
+  }
+
+  /**
+   * Multipart edit. `files[0]` is attachment id 0. Attachments not listed are removed,
+   * so this call replaces the message's current file.
+   */
+  async editChannelFile(
+    channelId: string,
+    messageId: string,
+    body: unknown,
+    file: Uint8Array,
+    filename: string,
+  ): Promise<BotMessageResult> {
+    return this.botMessage("PATCH", `/channels/${channelId}/messages/${messageId}`, {
+      form: fileForm(body, file, filename),
+    });
+  }
+
   async uploadMessage(channelId: string, content: string, file: Uint8Array, filename: string): Promise<BotMessageResult> {
     const form = new FormData();
     form.set("payload_json", JSON.stringify({ content }));
     form.set("files[0]", new Blob([Buffer.from(file)]), filename);
     return this.botMessage("POST", `/channels/${channelId}/messages`, { form });
+  }
+
+  /** Interaction follow-up with a file. The token in the URL is the credential, not the bot token. */
+  async createFollowUpFile(
+    interactionToken: string,
+    body: unknown,
+    file: Uint8Array,
+    filename: string,
+  ): Promise<BotMessageResult> {
+    const result = await send(this.base, "POST", `/webhooks/${DISCORD_APPLICATION_ID}/${interactionToken}`, {
+      form: fileForm(body, file, filename),
+    });
+    return messageResult(result.status, result.body);
   }
 
   private async botMessage(method: string, path: string, init: { json?: unknown; form?: FormData }): Promise<BotMessageResult> {

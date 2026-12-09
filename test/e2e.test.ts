@@ -92,7 +92,8 @@ describe("daily loop", () => {
       assert.equal(solved.json?.box, "yellow");
       assertNoHidden(solved.json);
       assert.equal(JSON.stringify(mock.messages).includes(ANSWER_NAME), false);
-      assert.match(mock.messages.join("\n"), /🟨/);
+      assert.match(mock.messages.join("\n"), /Ada Player is playing/);
+      assert.match(mock.messages.join("\n"), /Play now!/);
 
       const quote = await api("POST", "/api/game/quote/guess", {
         token,

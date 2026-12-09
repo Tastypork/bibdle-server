@@ -8,4 +8,8 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
-  included_files = ["content/**", "db/migrations/**"]
+  # Do not set external_node_modules. These functions use the v2 runtime, which
+  # traces dependencies and installs them next to the bundle. Listing one package
+  # there dropped the others, including tweetnacl (loaded with createRequire).
+  # The resvg wasm and the Inter font are files, not packages, so they are included.
+  included_files = ["content/**", "db/migrations/**", "assets/fonts/Inter-SemiBold.ttf", "assets/resvg/resvg.wasm"]
