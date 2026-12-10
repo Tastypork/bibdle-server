@@ -1,5 +1,6 @@
 import { newSession, readToken, type SessionClaims } from "../auth/tokens.ts";
 import { playerLabel, readMemberName } from "../auth/names.ts";
+import { avatarHash, globalAvatarUrl } from "../discord/avatar-url.ts";
 import { ensureMembership, markHelpSeen, noteLaunch, rememberAccountName, upsertPlayer, type PlayerRow } from "../auth/players.ts";
 import { bookGuessList } from "../content/books.ts";
 import { publicCharacterGuessList } from "../content/character-pool.ts";
@@ -139,7 +140,7 @@ async function requirePlayer(request: Request): Promise<{ session: SessionClaims
   if (!token) throw new ApiError(401, "unauthorized", "Sign in with Discord to play.");
   const session = readToken(token, "session");
   if (!session) throw new ApiError(401, "unauthorized", "Sign in with Discord to play.");
-  const player = await upsertPlayer(session.sub, session.name, session.avatar);
+  const player = await upsertPlayer(session.sub, session.name, session.avatar, undefined, { preserveAvatar: true });
   return { session, player };
 }
 
@@ -174,12 +175,19 @@ async function requireMember(
     if (error instanceof ApiError) throw error;
     if (!seen) throw error instanceof DiscordHttpError ? error : new ApiError(403, "not_member", "You are not a member of that server.");
   }
-  if (names) await rememberAccountName(playerId, names);
+  if (names) {
+    await rememberAccountName(
+      playerId,
+      names,
+      names.globalAvatar !== undefined ? { userId: session.sub, hash: names.globalAvatar } : undefined,
+    );
+  }
   // A wiped guild, launch channel, or membership is recreated from this request.
   // A session that was already checked still counts when Discord cannot be reached.
   await ensureMembership(guildId, playerId, {
     channelId,
     ...(names ? { nickname: names.nickname } : {}),
+    ...(names && names.guildAvatar !== undefined ? { guildAvatar: names.guildAvatar } : {}),
   });
   if (!seen) {
     await sql().all(
@@ -214,7 +222,7 @@ async function authDiscord(request: Request): Promise<Response> {
   });
   const user = await discord.currentUser(token.access_token);
   const name = playerLabel({ globalName: user.global_name, username: user.username, inGuild: false });
-  const avatar = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : null;
+  const avatar = globalAvatarUrl(user.id, avatarHash(user.avatar));
   await upsertPlayer(user.id, name, avatar, user.username);
   const session = newSession({
     discordUserId: user.id,
