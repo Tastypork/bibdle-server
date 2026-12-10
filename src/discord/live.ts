@@ -1,3 +1,4 @@
+import { readAvatarChain } from "../auth/names.ts";
 import { sql } from "../db.ts";
 import { env } from "../env.ts";
 import { windowBoard, type BoardRow } from "../game/boards.ts";
@@ -109,9 +110,11 @@ export function panelsFromRows(rows: readonly BoardRow[]): ChannelPlayer[] {
   return rows.map((row) => {
     const active = new Set<Mode>(row.in_progress);
     const boxes = MODE_ORDER.map((_, index) => row.boxes[index] ?? "gray");
+    const chain = readAvatarChain(row.player);
     return {
       discordUserId: row.player.discord_user_id,
       avatarUrl: row.player.avatar,
+      ...(chain ? { avatarChain: chain } : {}),
       boxes,
       inProgress: MODE_ORDER.map((mode, index) => boxes[index] === "gray" && active.has(mode)),
       streak: row.streak,
@@ -418,6 +421,24 @@ async function replaceWindow(key: Key, playerIds: readonly string[]): Promise<vo
   }
 }
 
+/** The URL chosen for each player, the same one the scoreboard row stores. */
+async function storeWindowAvatars(key: Key, rows: readonly BoardRow[]): Promise<void> {
+  try {
+    for (const row of rows) {
+      await sql().all(
+        `UPDATE live_board_players AS b
+         SET avatar = $4
+         FROM players AS p
+         WHERE b.guild_id = $1 AND b.channel_id = $2 AND b.day = $3
+           AND b.player_id = p.id AND p.discord_user_id = $5`,
+        [...keyParams(key), row.player.avatar, row.player.discord_user_id],
+      );
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.name : "avatar");
+  }
+}
+
 /** An edit adds anyone who was not already on this board, after the people already listed. */
 async function addWindow(key: Key, playerIds: readonly string[]): Promise<void> {
   const current = await sql().one<{ max: number | string }>(
@@ -454,6 +475,7 @@ async function publishOnce(
   if (fresh) await replaceWindow(key, batch);
   else await addWindow(key, batch);
   const board = await windowBoard(key.guildId, await windowIds(key), sentAt);
+  await storeWindowAvatars(key, board.rows);
   const content = clip(playingLine(board.rows.map((row) => row.player.display_name)));
   const card: ChannelCard = { puzzleNumber: board.puzzle_number, players: panelsFromRows(board.rows) };
   let png: Uint8Array;

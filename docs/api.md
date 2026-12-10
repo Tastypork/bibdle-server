@@ -241,7 +241,7 @@ In a server channel or thread, the bot posts the card image and the spoiler-free
 
 `GET /api/leaderboard?guild_id&period=today|week|month|all`
 
-Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display_name`, `avatar`), `boxes` (five colors in Classic, Quote, Emoji, Verse, Scripture or Shakespeare order; each is `green`, `yellow`, `orange`, `red`, or `gray` when unfinished, using the same scale as `box`), `in_progress`, and `streak`. Week rows also have `days_played` and `days_in_period`. Points are not included. Order is the hidden point total, then green boxes, then games played, then the daily streak. Tied rows share a rank.
+Both require `guild_id`. Rows have `rank`, `player` (`discord_user_id`, `display_name`, `avatar`), `boxes` (five colors in Classic, Quote, Emoji, Verse, Scripture or Shakespeare order; each is `green`, `yellow`, `orange`, `red`, or `gray` when unfinished, using the same scale as `box`), `in_progress`, and `streak`. `avatar` is the guild avatar URL when this member has a server picture, otherwise the global avatar URL, otherwise null. The live board and the midnight recap use that same URL, then the other custom avatar, then Discord's default, then a plain placeholder if the fetch fails. Week rows also have `days_played` and `days_in_period`. Points are not included. Order is the hidden point total, then green boxes, then games played, then the daily streak. Tied rows share a rank.
 
 ## Health
 

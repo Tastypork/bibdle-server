@@ -1,4 +1,4 @@
-import { playerLabel } from "../auth/names.ts";
+import { attachAvatarChain, playerAvatar, playerLabel, readAvatarChain } from "../auth/names.ts";
 import { sql } from "../db.ts";
 import { boxEmoji, MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import { addDays, laDateString, pacificMonth, pacificWeek } from "../time.ts";
@@ -22,7 +22,16 @@ export type BoardRow = {
 };
 
 type Member = PublicPlayer & { player_id: string; joined_at: Date };
-type MemberRow = Member & { nickname: string | null; username: string | null; account_name: string };
+type MemberRow = {
+  player_id: string;
+  joined_at: Date;
+  nickname: string | null;
+  username: string | null;
+  account_name: string;
+  discord_user_id: string;
+  avatar: string | null;
+  guild_avatar: string | null;
+};
 type StoredGame = {
   player_id: string;
   day: string;
@@ -59,26 +68,50 @@ function joinedDay(member: Member): string {
   return laDateString(member.joined_at);
 }
 
-async function loadGuild(guildId: string) {
-  const rows = await sql().all<MemberRow>(
-    `SELECT m.player_id, m.joined_at, m.nickname, p.discord_user_id, p.display_name AS account_name, p.username, p.avatar
-     FROM memberships m
-     JOIN players p ON p.id = m.player_id
-     WHERE m.guild_id = $1 AND m.active = true`,
-    [guildId],
-  );
-  const members: Member[] = rows.map((row) => ({
-    player_id: row.player_id,
-    joined_at: row.joined_at,
+/** The name and the avatar are chosen together, then copied onto each board row. */
+function shownPlayer(guildId: string, row: MemberRow): PublicPlayer {
+  const choice = playerAvatar({
+    guildId,
+    userId: row.discord_user_id,
+    guildAvatar: row.guild_avatar,
+    globalAvatar: row.avatar,
+    inGuild: true,
+  });
+  const player: PublicPlayer = {
     discord_user_id: row.discord_user_id,
-    avatar: row.avatar,
     display_name: playerLabel({
       nickname: row.nickname,
       globalName: row.account_name,
       username: row.username,
       inGuild: true,
     }),
-  }));
+    avatar: choice.avatar,
+  };
+  return attachAvatarChain(player, choice.chain);
+}
+
+function copyPlayer(source: PublicPlayer): PublicPlayer {
+  const player: PublicPlayer = {
+    discord_user_id: source.discord_user_id,
+    display_name: source.display_name,
+    avatar: source.avatar,
+  };
+  const chain = readAvatarChain(source);
+  return chain ? attachAvatarChain(player, chain) : player;
+}
+
+async function loadGuild(guildId: string) {
+  const rows = await sql().all<MemberRow>(
+    `SELECT m.player_id, m.joined_at, m.nickname, m.guild_avatar,
+            p.discord_user_id, p.display_name AS account_name, p.username, p.avatar
+     FROM memberships m
+     JOIN players p ON p.id = m.player_id
+     WHERE m.guild_id = $1 AND m.active = true`,
+    [guildId],
+  );
+  const members: Member[] = rows.map((row) =>
+    Object.assign(shownPlayer(guildId, row), { player_id: row.player_id, joined_at: row.joined_at }),
+  );
   const games = (
     await sql().all<StoredGame>(
       `SELECT g.player_id, g.day::text AS day, g.mode, g.status, g.box, g.points,
@@ -168,11 +201,7 @@ export async function leaderboard(guildId: string, period: Period, now = new Dat
     if (periodGames.length === 0) continue;
     const days = new Set(periodGames.map((game) => game.day));
     ranked.push({
-      player: {
-        discord_user_id: member.discord_user_id,
-        display_name: member.display_name,
-        avatar: member.avatar,
-      },
+      player: copyPlayer(member),
       points: periodGames.reduce((sum, game) => sum + game.points, 0),
       greens: periodGames.filter((game) => game.box === "green").length,
       played: periodGames.length,
@@ -199,7 +228,7 @@ export async function windowBoard(guildId: string, playerIds: readonly string[],
     return { day: "today" as const, date_pt: today, puzzle_number: puzzle?.puzzle_number ?? null, rows: [] as BoardRow[] };
   }
   const people = await sql().all<MemberRow>(
-    `SELECT p.id AS player_id, COALESCE(m.joined_at, p.created_at) AS joined_at, m.nickname,
+    `SELECT p.id AS player_id, COALESCE(m.joined_at, p.created_at) AS joined_at, m.nickname, m.guild_avatar,
             p.discord_user_id, p.display_name AS account_name, p.username, p.avatar
      FROM players p
      LEFT JOIN memberships m ON m.player_id = p.id AND m.guild_id = $1 AND m.active = true
@@ -234,16 +263,7 @@ export async function windowBoard(guildId: string, playerIds: readonly string[],
     const theirs = open.filter((game) => game.player_id === playerId);
     rows.push({
       rank: index + 1,
-      player: {
-        discord_user_id: member.discord_user_id,
-        display_name: playerLabel({
-          nickname: member.nickname,
-          globalName: member.account_name,
-          username: member.username,
-          inGuild: true,
-        }),
-        avatar: member.avatar,
-      },
+      player: shownPlayer(guildId, member),
       streak: currentStreak(visible, today),
       ...boxesOn(today, visible, theirs),
     });
@@ -265,11 +285,7 @@ export async function scoreboard(guildId: string, which: "today" | "yesterday", 
     const dayGames = visible.filter((game) => game.day === day);
     if (dayGames.length === 0) continue;
     ranked.push({
-      player: {
-        discord_user_id: member.discord_user_id,
-        display_name: member.display_name,
-        avatar: member.avatar,
-      },
+      player: copyPlayer(member),
       points: dayGames.reduce((sum, game) => sum + game.points, 0),
       greens: dayGames.filter((game) => game.box === "green").length,
       played: dayGames.length,

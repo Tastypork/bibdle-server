@@ -1,4 +1,5 @@
 import { sql } from "../db.ts";
+import { globalAvatarUrl } from "../discord/avatar-url.ts";
 import { playerLabel, type MemberName } from "./names.ts";
 
 export type PlayerRow = {
@@ -17,24 +18,43 @@ export async function upsertPlayer(
   displayName: string,
   avatar: string | null,
   username?: string | null,
+  options?: { preserveAvatar?: boolean },
 ): Promise<PlayerRow> {
+  const preserve = options?.preserveAvatar === true;
   const row = await sql().one<PlayerRow>(
     `INSERT INTO players (discord_user_id, display_name, avatar, username)
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (discord_user_id) DO UPDATE SET
        display_name = EXCLUDED.display_name,
-       avatar = EXCLUDED.avatar,
+       avatar = CASE WHEN $5::boolean THEN players.avatar ELSE EXCLUDED.avatar END,
        username = COALESCE(EXCLUDED.username, players.username)
      RETURNING ${PLAYER_COLUMNS}`,
-    [discordUserId, displayName, avatar, username ?? null],
+    [discordUserId, displayName, avatar, username ?? null, preserve],
   );
   if (!row) throw new Error("player upsert failed");
   return row;
 }
 
-export async function rememberAccountName(playerId: string, name: MemberName): Promise<void> {
-  if (!name.globalName && !name.username) return;
+export async function rememberAccountName(
+  playerId: string,
+  name: MemberName,
+  avatar?: { userId: string; hash: string | null },
+): Promise<void> {
+  const updateAvatar = avatar !== undefined;
+  if (!name.globalName && !name.username && !updateAvatar) return;
   const display = playerLabel({ globalName: name.globalName, username: name.username, inGuild: false });
+  if (updateAvatar && avatar) {
+    const url = globalAvatarUrl(avatar.userId, avatar.hash);
+    if (name.globalName || name.username) {
+      await sql().all(
+        `UPDATE players SET display_name = $2, username = COALESCE($3, username), avatar = $4 WHERE id = $1`,
+        [playerId, display, name.username, url],
+      );
+    } else {
+      await sql().all(`UPDATE players SET avatar = $2 WHERE id = $1`, [playerId, url]);
+    }
+    return;
+  }
   await sql().all(`UPDATE players SET display_name = $2, username = COALESCE($3, username) WHERE id = $1`, [
     playerId,
     display,
@@ -102,15 +122,24 @@ export async function noteLaunch(guildId: string, channelId: string | undefined)
 export async function ensureMembership(
   guildId: string,
   playerId: string,
-  update: { channelId?: string; nickname?: string | null } = {},
+  update: { channelId?: string; nickname?: string | null; guildAvatar?: string | null } = {},
 ): Promise<void> {
   await noteLaunch(guildId, update.channelId);
   const setNick = Object.prototype.hasOwnProperty.call(update, "nickname");
+  const setAvatar = Object.prototype.hasOwnProperty.call(update, "guildAvatar");
   await sql().all(
-    `INSERT INTO memberships (guild_id, player_id, nickname) VALUES ($1, $2, $3)
+    `INSERT INTO memberships (guild_id, player_id, nickname, guild_avatar) VALUES ($1, $2, $3, $4)
      ON CONFLICT (guild_id, player_id) DO UPDATE SET
        active = true,
-       nickname = CASE WHEN $4::boolean THEN EXCLUDED.nickname ELSE memberships.nickname END`,
-    [guildId, playerId, setNick ? (update.nickname ?? null) : null, setNick],
+       nickname = CASE WHEN $5::boolean THEN EXCLUDED.nickname ELSE memberships.nickname END,
+       guild_avatar = CASE WHEN $6::boolean THEN EXCLUDED.guild_avatar ELSE memberships.guild_avatar END`,
+    [
+      guildId,
+      playerId,
+      setNick ? (update.nickname ?? null) : null,
+      setAvatar ? (update.guildAvatar ?? null) : null,
+      setNick,
+      setAvatar,
+    ],
   );
 }

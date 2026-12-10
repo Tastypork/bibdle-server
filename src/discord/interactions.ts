@@ -1,4 +1,4 @@
-import { playerLabel } from "../auth/names.ts";
+import { playerLabel, readMemberName } from "../auth/names.ts";
 import { ensureMembership, upsertPlayer, type PlayerRow } from "../auth/players.ts";
 import { ensureImported } from "../content/import.ts";
 import { ensureCommandsRegistered, type DeployGate } from "./register.ts";
@@ -11,6 +11,7 @@ import { storedResultColor } from "../game/scoring.ts";
 import { dayIsComplete } from "../game/service.ts";
 import { boxEmoji, MODE_LABEL, MODE_ORDER, parseMode } from "../modes.ts";
 import { addDays, laDateString } from "../time.ts";
+import { avatarHash, globalAvatarUrl } from "./avatar-url.ts";
 import { DiscordApi, silenceMentions, type DiscordUser } from "./api.ts";
 import { optionValue, type CommandOption } from "./commands.ts";
 import { isDirectChannel, refreshLiveEmbed } from "./live.ts";
@@ -22,7 +23,7 @@ type Interaction = {
   guild_id?: string;
   channel_id?: string;
   channel?: { id?: string; type?: number };
-  member?: { nick?: string | null; user?: DiscordUser };
+  member?: { nick?: string | null; avatar?: string | null; user?: DiscordUser };
   user?: DiscordUser;
   data?: { name?: string; type?: number; custom_id?: string; options?: CommandOption[] };
 };
@@ -86,11 +87,11 @@ function interactionChannel(interaction: Interaction): { guildId?: string; chann
   };
 }
 
-/** Account name on the player, server nickname on the membership. Both paths use playerLabel. */
+/** Account name on the player, server nickname and guild avatar on the membership. */
 async function rememberInteractionPlayer(interaction: Interaction): Promise<PlayerRow | undefined> {
   const user = interaction.member?.user ?? interaction.user;
   if (!user?.id || !user.username) return undefined;
-  const avatar = user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : null;
+  const avatar = globalAvatarUrl(user.id, avatarHash(user.avatar));
   const player = await upsertPlayer(
     user.id,
     playerLabel({ globalName: user.global_name, username: user.username, inGuild: false }),
@@ -99,9 +100,11 @@ async function rememberInteractionPlayer(interaction: Interaction): Promise<Play
   );
   const { guildId, channelId, direct } = interactionChannel(interaction);
   if (guildId && !direct) {
+    const profile = interaction.member ? readMemberName(interaction.member) : undefined;
     await ensureMembership(guildId, player.id, {
       channelId,
       ...(interaction.member ? { nickname: interaction.member.nick ?? null } : {}),
+      ...(profile && profile.guildAvatar !== undefined ? { guildAvatar: profile.guildAvatar } : {}),
     });
   }
   return player;

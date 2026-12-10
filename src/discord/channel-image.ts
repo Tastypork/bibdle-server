@@ -4,6 +4,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Resvg, initWasm } from "@resvg/resvg-wasm";
 import { MODE_BOX_LABEL, MODE_ORDER } from "../modes.ts";
+import { defaultAvatarUrl, isDiscordAvatarUrl } from "./avatar-url.ts";
+
+export { defaultAvatarIndex, defaultAvatarUrl, isDiscordAvatarUrl } from "./avatar-url.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -67,7 +70,14 @@ const PLACEHOLDERS = ["#5c4d8a", "#2f6f6a", "#8a5a3b", "#3d5a80", "#6b3f5b", "#3
 
 export type ChannelPlayer = {
   discordUserId: string;
+  /** Preferred custom avatar. Null when the player has only Discord's default. */
   avatarUrl: string | null;
+  /**
+   * Custom URLs to try before the default, guild then global.
+   * When set, a failed fetch falls through this list. avatarUrl is tried too
+   * if it was left off the list.
+   */
+  avatarChain?: readonly (string | null)[];
   boxes: readonly string[];
   inProgress: readonly boolean[];
   /** Daily streak. A badge is drawn over the avatar when it is 1 or more. */
@@ -205,26 +215,6 @@ export function channelTitle(puzzleNumber: number | null): string {
       ? String(puzzleNumber)
       : "?";
   return `Bibdle No. ${number}`;
-}
-
-/** Discord's default avatar index: (user id >> 22) % 6. Non-numeric ids use 0. */
-export function defaultAvatarIndex(userId: string): number {
-  if (!/^\d+$/.test(userId)) return 0;
-  try {
-    const index = Number((BigInt(userId) >> 22n) % 6n);
-    return index >= 0 && index <= 5 ? index : 0;
-  } catch {
-    return 0;
-  }
-}
-
-export function defaultAvatarUrl(userId: string): string {
-  return `https://cdn.discordapp.com/embed/avatars/${defaultAvatarIndex(userId)}.png`;
-}
-
-/** Initial avatar URLs we are willing to request. Redirects are checked separately. */
-export function isDiscordAvatarUrl(value: string): boolean {
-  return avatarHostAllowed(value, true);
 }
 
 export function placeholderColor(userId: string): string {
@@ -387,6 +377,7 @@ export async function renderChannelCard(card: ChannelCard): Promise<{ png: Uint8
 }
 
 function avatarHostAllowed(value: string, initial: boolean): boolean {
+  if (initial) return isDiscordAvatarUrl(value);
   let url: URL;
   try {
     url = new URL(value);
@@ -396,10 +387,6 @@ function avatarHostAllowed(value: string, initial: boolean): boolean {
   if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return false;
   if (url.port !== "" && url.port !== "443") return false;
   const host = url.hostname.toLowerCase();
-  if (initial) {
-    if (host !== "cdn.discordapp.com") return false;
-    return url.pathname.startsWith("/avatars/") || url.pathname.startsWith("/embed/avatars/");
-  }
   return host === "cdn.discordapp.com" || host === "media.discordapp.net";
 }
 
@@ -409,15 +396,40 @@ function sizedAvatar(url: string): string {
   return parsed.toString();
 }
 
+/**
+ * Guild, then global, then Discord's default. A failed fetch, a non-PNG, or a
+ * thrown loader moves to the next URL. Null lets the card draw its placeholder.
+ * This never throws: a bad avatar must not fail the post.
+ */
 async function loadAvatar(player: ChannelPlayer): Promise<Uint8Array | null> {
-  const custom = player.avatarUrl && isDiscordAvatarUrl(player.avatarUrl) ? sizedAvatar(player.avatarUrl) : null;
-  if (custom) {
-    const bytes = await avatarLoader(custom);
+  for (const url of avatarCandidates(player)) {
+    let bytes: Uint8Array | null = null;
+    try {
+      bytes = await avatarLoader(sizedAvatar(url));
+    } catch {
+      bytes = null;
+    }
     if (bytes && isPng(bytes)) return bytes;
   }
-  const fallback = await avatarLoader(sizedAvatar(defaultAvatarUrl(player.discordUserId)));
-  if (fallback && isPng(fallback)) return fallback;
   return null;
+}
+
+function avatarCandidates(player: ChannelPlayer): string[] {
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  const add = (url: string | null | undefined) => {
+    if (!url || seen.has(url) || !isDiscordAvatarUrl(url)) return;
+    seen.add(url);
+    urls.push(url);
+  };
+  if (player.avatarChain) {
+    for (const url of player.avatarChain) add(url);
+    add(player.avatarUrl);
+  } else {
+    add(player.avatarUrl);
+  }
+  add(defaultAvatarUrl(player.discordUserId));
+  return urls;
 }
 
 async function fetchAvatar(url: string): Promise<Uint8Array | null> {
