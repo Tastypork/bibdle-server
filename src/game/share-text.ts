@@ -1,5 +1,5 @@
 import { boxEmoji, maxGuesses, MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
-import { RESULT_COLOR_SCALE, resultColor, resultFacts } from "./scoring.ts";
+import { RESULT_COLOR_SCALE, boardBoxGlyph, resultColor, resultFacts } from "./scoring.ts";
 import type { Entry, TraitFeedback, TraitName } from "./types.ts";
 
 // Angle brackets keep Discord from unfurling the link into an embed.
@@ -71,6 +71,6 @@ export function dayShareText(input: {
   puzzleNumber: number | null;
   boxes: Array<string | null>;
 }): string {
-  const row = MODE_ORDER.map((_, index) => boxEmoji(input.boxes[index] ?? "gray")).join("");
+  const row = MODE_ORDER.map((mode, index) => boardBoxGlyph(mode, input.boxes[index] ?? "gray")).join("");
   return `Bibdle #${input.puzzleNumber ?? "?"}\n${row}\nClassic · Quote · Emoji · Verse · Scripture or Shakespeare\n${LINK}`;
 }
