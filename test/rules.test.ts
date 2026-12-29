@@ -6,7 +6,18 @@ import { personKey, traitMap, type RosterRow } from "../src/game/roster.ts";
 import { ContentError } from "../src/errors.ts";
 import { classicTiles, verseTile } from "../src/game/feedback.ts";
 import { applyGuess, presentGame } from "../src/game/engine.ts";
-import { resultColor, scoreGame } from "../src/game/scoring.ts";
+import {
+  EMOJI_MISSED_LABEL,
+  EMOJI_MISSED_TEXT,
+  EMOJI_SOLVED_LABEL,
+  EMOJI_SOLVED_POINTS,
+  EMOJI_SOLVED_TEXT,
+  MAX_DAILY_POINTS,
+  boardBoxGlyph,
+  resultColor,
+  resultLabel,
+  scoreGame,
+} from "../src/game/scoring.ts";
 import { dayShareText, gameShareText } from "../src/game/share-text.ts";
 import { dailyStreak } from "../src/game/streaks.ts";
 import type { ClassicPayload, Entry, TraitCharacter } from "../src/game/types.ts";
@@ -110,6 +121,10 @@ describe("scoring", () => {
         assert.equal(maxGuesses(mode), 3);
         continue;
       }
+      if (mode === "emoji") {
+        assert.equal(maxGuesses(mode), 6);
+        continue;
+      }
       assert.equal(maxGuesses(mode), 6);
       for (const [count, box, points] of expected) {
         assert.equal(resultColor(true, count, mode), box);
@@ -126,7 +141,71 @@ describe("scoring", () => {
     assert.deepEqual(scoreGame("quote", missed, false), { status: "missed", box: "red", points: 0 });
     assert.equal(scoreGame("quote", missed, false).box, resultColor(false, 6, "quote"));
     assert.deepEqual(scoreGame("quote", missed.slice(0, 2), true), { status: "missed", box: "red", points: 0 });
-    assert.equal(scoreGame("emoji", missed.slice(0, 2), true).box, resultColor(false, 2, "emoji"));
+  });
+
+  it("scores Emoji as pass or fail: any solve is green and 3 points, a miss is red and 0", () => {
+    const emojiSolved = (count: number): Entry[] =>
+      Array.from({ length: count }, (_, index) => ({
+        index,
+        guess: String(index),
+        feedback: { type: "emoji", correct: index === count - 1 },
+      }));
+    const emojiMissed: Entry[] = Array.from({ length: 6 }, (_, index) => ({
+      index,
+      guess: String(index),
+      feedback: { type: "emoji", correct: false },
+    }));
+    assert.equal(EMOJI_SOLVED_LABEL, "\u2713");
+    assert.equal(EMOJI_MISSED_LABEL, "\u2717");
+    for (const count of [1, 3, 6]) {
+      const entries = emojiSolved(count);
+      const outcome = scoreGame("emoji", entries, false);
+      assert.equal(resultColor(true, count, "emoji"), "green");
+      assert.deepEqual(outcome, { status: "solved", box: "green", points: EMOJI_SOLVED_POINTS });
+      assert.equal(outcome.points, 3);
+      assert.equal(resultLabel("emoji", outcome, entries), "✓");
+      assert.equal(resultLabel("emoji", outcome, entries), EMOJI_SOLVED_LABEL);
+    }
+    const missed = scoreGame("emoji", emojiMissed, false);
+    assert.equal(resultColor(false, 6, "emoji"), "red");
+    assert.deepEqual(missed, { status: "missed", box: "red", points: 0 });
+    assert.equal(resultLabel("emoji", missed, emojiMissed), "✗");
+    assert.equal(resultLabel("emoji", missed, emojiMissed), EMOJI_MISSED_LABEL);
+    const reset = scoreGame("emoji", emojiMissed.slice(0, 2), true);
+    assert.deepEqual(reset, { status: "missed", box: "red", points: 0 });
+    assert.equal(reset.box, resultColor(false, 2, "emoji"));
+    assert.equal(resultLabel("emoji", reset, emojiMissed.slice(0, 2)), "✗");
+    assert.equal(resultColor(true, 2, "emoji") === "yellow" || resultColor(true, 4, "emoji") === "yellow", false);
+    assert.equal(resultColor(true, 5, "emoji") === "orange" || resultColor(true, 6, "emoji") === "orange", false);
+    const open = scoreGame(
+      "emoji",
+      emojiSolved(2).map((entry) => ({ ...entry, feedback: { type: "emoji", correct: false } })),
+      false,
+    );
+    assert.deepEqual(open, { status: "open", box: null, points: 0 });
+    assert.equal(resultLabel("emoji", open, emojiMissed.slice(0, 2)), undefined);
+    assert.equal(boardBoxGlyph("emoji", "green"), "✅");
+    assert.equal(boardBoxGlyph("emoji", "red"), "❌");
+    assert.equal(boardBoxGlyph("emoji", "gray"), "⬛");
+    assert.equal(boardBoxGlyph("emoji", "yellow"), "⬛");
+    assert.equal(boardBoxGlyph("classic", "green"), "🟩");
+    assert.equal(EMOJI_SOLVED_TEXT, "✅");
+    assert.equal(EMOJI_MISSED_TEXT, "❌");
+    const firstGuess: Entry[] = [{ index: 0, guess: "0", feedback: { type: "quote", correct: true } }];
+    const maxClassic = scoreGame("classic", firstGuess, false).points;
+    const maxQuote = scoreGame("quote", firstGuess, false).points;
+    const maxVerse = scoreGame("verse", firstGuess, false).points;
+    const maxPassage = scoreGame(
+      "shakespeare",
+      [true, true, true].map((right, index) => ({
+        index,
+        guess: right ? "scripture" : "shakespeare",
+        feedback: { type: "scripture-or-shakespeare" as const, correct: right, source: "scripture" as const },
+      })),
+      false,
+    ).points;
+    assert.equal(maxClassic + maxQuote + EMOJI_SOLVED_POINTS + maxVerse + maxPassage, MAX_DAILY_POINTS);
+    assert.equal(MAX_DAILY_POINTS, 27);
   });
 
   it("colors scripture or shakespeare by rounds right: 3 green, 2 yellow, 1 orange, 0 red", () => {
@@ -186,7 +265,7 @@ describe("share text and streaks", () => {
     const text = dayShareText({ puzzleNumber: 42, boxes: ["yellow", "orange", "green", "yellow", "gray"] });
     assert.equal(
       text,
-      "Bibdle #42\n🟨🟧🟩🟨⬛\nClassic · Quote · Emoji · Verse · Scripture or Shakespeare\n<https://bibdle.jdoc.cc>",
+      "Bibdle #42\n🟨🟧✅🟨⬛\nClassic · Quote · Emoji · Verse · Scripture or Shakespeare\n<https://bibdle.jdoc.cc>",
     );
     assert.equal(text.includes("S/S"), false);
     assert.equal(text.includes("S or S"), false);

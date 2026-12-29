@@ -10,8 +10,11 @@ import { presentGame } from "../src/game/engine.ts";
 import { formatRows, scoreboard, windowBoard } from "../src/game/boards.ts";
 import { summaryBody } from "../src/game/closeout.ts";
 import {
+  EMOJI_MISSED_LABEL,
+  EMOJI_SOLVED_LABEL,
   PLACEHOLDER_RESULT_COLOR_MODES,
   resultColor,
+  resultLabel,
   storedResultColor,
   type ScoredBox,
 } from "../src/game/scoring.ts";
@@ -72,7 +75,17 @@ describe("result color buckets", () => {
     assert.equal(storedResultColor("shakespeare", "solved", 3, 1, "red"), "orange");
     assert.equal(storedResultColor("shakespeare", "missed", 1, 2, "red"), "yellow");
     assert.equal(storedResultColor("classic", "solved", 0, 0, "yellow"), "yellow");
-    assert.equal(resultColor(true, 9, "emoji"), "orange");
+    assert.equal(resultColor(true, 9, "classic"), "orange");
+    assert.equal(storedResultColor("emoji", "solved", 1, 1, "yellow"), "green");
+    assert.equal(storedResultColor("emoji", "solved", 3, 1, "yellow"), "green");
+    assert.equal(storedResultColor("emoji", "solved", 6, 1, "orange"), "green");
+    assert.equal(storedResultColor("emoji", "missed", 6, 0, "green"), "red");
+    assert.equal(storedResultColor("emoji", "solved", 0, 0, "yellow"), "green");
+    assert.equal(storedResultColor("emoji", "missed", 0, 0, "orange"), "red");
+    assert.equal(resultColor(true, 1, "emoji"), "green");
+    assert.equal(resultColor(true, 3, "emoji"), "green");
+    assert.equal(resultColor(true, 6, "emoji"), "green");
+    assert.equal(resultColor(false, 6, "emoji"), "red");
   });
 });
 
@@ -123,6 +136,59 @@ describe("result color consumers", () => {
     assert.equal(passage.box, "orange");
     assert.equal(passage.box, resultColor(true, 1, "shakespeare"));
     assert.equal(passage.result, "1/3");
+
+    const emojiPayload = {
+      kind: "emoji" as const,
+      characterId: "fixture-emoji",
+      name: "Fixture Emoji",
+      emoji: [
+        { emoji: "a", meaning: "one" },
+        { emoji: "b", meaning: "two" },
+        { emoji: "c", meaning: "three" },
+      ],
+      hint: "fixture",
+    };
+    for (const count of [1, 3, 6]) {
+      const entries: Entry[] = Array.from({ length: count }, (_, index) => ({
+        index,
+        guess: `g${index}`,
+        feedback: { type: "emoji", correct: index === count - 1 },
+      }));
+      const view = presentGame({ mode: "emoji", payload: emojiPayload, entries, puzzleNumber: 7 });
+      assert.equal(view.box, "green");
+      assert.equal(view.box, resultColor(true, count, "emoji"));
+      assert.equal(view.result, "✓");
+      assert.equal(view.result, EMOJI_SOLVED_LABEL);
+      assert.equal(resultLabel("emoji", { status: "solved", box: "green", points: 3 }, entries), "✓");
+    }
+    const emojiMissedEntries: Entry[] = Array.from({ length: 6 }, (_, index) => ({
+      index,
+      guess: `g${index}`,
+      feedback: { type: "emoji", correct: false },
+    }));
+    const emojiMissed = presentGame({
+      mode: "emoji",
+      payload: emojiPayload,
+      entries: emojiMissedEntries,
+      puzzleNumber: 7,
+    });
+    assert.equal(emojiMissed.box, "red");
+    assert.equal(emojiMissed.result, "✗");
+    assert.equal(emojiMissed.result, EMOJI_MISSED_LABEL);
+    const inProgress = presentGame({
+      mode: "emoji",
+      payload: emojiPayload,
+      entries: [
+        { index: 0, guess: "g0", feedback: { type: "emoji", correct: false } },
+        { index: 1, guess: "g1", feedback: { type: "emoji", correct: false } },
+      ],
+      puzzleNumber: 7,
+    });
+    assert.equal(inProgress.status, "in_progress");
+    assert.equal(inProgress.guesses_used, 2);
+    assert.equal(inProgress.max_guesses, 6);
+    assert.equal(inProgress.result, undefined);
+    assert.equal(inProgress.box, undefined);
   });
 
   it("paints the share-text result square from resultColor, not a stale box", () => {
@@ -174,6 +240,37 @@ describe("result color consumers", () => {
       entries: quoteEntries(1, false),
     });
     assert.match(header(open), /🟨 1\/6/);
+    for (const count of [1, 3, 6]) {
+      const entries: Entry[] = Array.from({ length: count }, (_, index) => ({
+        index,
+        guess: `g${index}`,
+        feedback: { type: "emoji", correct: index === count - 1 },
+      }));
+      const text = gameShareText({
+        mode: "emoji",
+        puzzleNumber: 7,
+        box: "yellow",
+        result: "✓",
+        entries,
+      });
+      assert.equal(header(text).includes("🟩"), true, header(text));
+      assert.equal(header(text).includes("✓"), true, header(text));
+      assert.equal(header(text).includes(`${count}/6`), false, header(text));
+    }
+    const missedEmoji = gameShareText({
+      mode: "emoji",
+      puzzleNumber: 7,
+      box: "green",
+      result: "✗",
+      entries: Array.from({ length: 6 }, (_, index) => ({
+        index,
+        guess: `g${index}`,
+        feedback: { type: "emoji" as const, correct: false },
+      })),
+    });
+    assert.equal(header(missedEmoji).includes("🟥"), true, header(missedEmoji));
+    assert.equal(header(missedEmoji).includes("✗"), true, header(missedEmoji));
+    assert.equal(header(missedEmoji).includes("X/6"), false, header(missedEmoji));
   });
 
   it("repaints the API, scoreboard, summary, image, and share text from resultColor", async () => {

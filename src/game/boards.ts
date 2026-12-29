@@ -1,8 +1,8 @@
 import { attachAvatarChain, playerAvatar, playerLabel, readAvatarChain } from "../auth/names.ts";
 import { sql } from "../db.ts";
-import { boxEmoji, MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
+import { MODE_LABEL, MODE_ORDER, type Mode } from "../modes.ts";
 import { addDays, laDateString, pacificMonth, pacificWeek } from "../time.ts";
-import { storedResultColor } from "./scoring.ts";
+import { boardBoxGlyph, storedResultColor } from "./scoring.ts";
 import { dailyStreak, type FinishedDay } from "./streaks.ts";
 
 export type PublicPlayer = {
@@ -305,7 +305,7 @@ export function formatRows(rows: BoardRow[], options?: { hideRank?: boolean; sho
   if (rows.length === 0) return "Nobody has finished a game for that board yet.";
   return rows
     .map((row) => {
-      const boxes = row.boxes.map((box) => boxEmoji(box)).join("");
+      const boxes = row.boxes.map((box, index) => boardBoxGlyph(MODE_ORDER[index] ?? "classic", box)).join("");
       const playing = row.in_progress.length ? ` · playing ${row.in_progress.map((mode) => MODE_LABEL[mode]).join(", ")}` : "";
       const days = options?.showDays && row.days_played !== undefined ? ` ${row.days_played}/7` : "";
       const rank = options?.hideRank ? "" : `#${row.rank} `;
